@@ -32,7 +32,66 @@ type FacturaPagable = {
   id_factura: number;
   saldo: number;
   vence: string | null;
+  /** El convenio de la factura, con sus cuotas pendientes en orden. */
+  convenio?: {
+    id_convenio: number;
+    cuotas: {
+      id_cuota: number;
+      numero: number;
+      vence: string;
+      saldo: number;
+      pagable: boolean;
+    }[];
+  };
+  /** Los datos del convenio no cuadran: no se cobra en línea. */
+  requiere_revision?: true;
 };
+
+/** Algo que se puede elegir: una factura completa o una cuota. */
+type Opcion = {
+  clave: string;
+  titulo: string;
+  detalle: string | null;
+  monto: number;
+  disponible: boolean;
+  envio: { id_factura: number; id_convenio?: number; id_cuota?: number };
+};
+
+function opcionesDe(f: FacturaPagable): Opcion[] {
+  const vence = f.vence ? `Vence el ${fechaCalendario(f.vence, "larga")}` : null;
+  const completa: Opcion = {
+    clave: `${f.id_factura}`,
+    titulo: `Factura N° ${f.id_factura}`,
+    detalle: vence,
+    monto: f.saldo,
+    disponible: !f.requiere_revision,
+    envio: { id_factura: f.id_factura },
+  };
+  if (f.requiere_revision) {
+    return [
+      { ...completa, detalle: "Su convenio necesita revisión: escríbenos antes de pagar." },
+    ];
+  }
+  if (!f.convenio) return [completa];
+  const { id_convenio, cuotas } = f.convenio;
+  return [
+    ...cuotas.map((c) => ({
+      clave: `${f.id_factura}-${c.id_cuota}`,
+      titulo: `Cuota ${c.numero} · Convenio N° ${id_convenio} · Factura N° ${f.id_factura}`,
+      detalle: `Vence el ${fechaCalendario(c.vence, "larga")}${
+        c.pagable ? "" : " · Disponible después de la cuota anterior"
+      }`,
+      monto: c.saldo,
+      disponible: c.pagable,
+      envio: { id_factura: f.id_factura, id_convenio, id_cuota: c.id_cuota },
+    })),
+    {
+      ...completa,
+      titulo: `Factura N° ${f.id_factura} completa · Convenio N° ${id_convenio}`,
+      envio: { id_factura: f.id_factura, id_convenio },
+    },
+  ];
+}
 
 type Resumen = {
   encontrado: boolean;
@@ -239,24 +298,25 @@ function Pago({
   medios: Medio[];
   identificador: Identificador;
 }) {
-  const [idFactura, setIdFactura] = useState<number | null>(null);
+  const [clave, setClave] = useState<string | null>(null);
   const [medio, setMedio] = useState<MedioId | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [aviso, setAviso] = useState("");
   const [webpay, setWebpay] = useState<{ url: string; token: string } | null>(
     null,
   );
-  const elegida = facturas.find((f) => f.id_factura === idFactura) ?? null;
+  const opciones = facturas.flatMap(opcionesDe);
+  const elegida = opciones.find((o) => o.clave === clave) ?? null;
 
   async function pagar() {
     if (!elegida || !medio) return;
     setEnviando(true);
     setAviso("");
     try {
-      // Se manda la factura, no el monto: lo que se cobra lo dice G8.
+      // Se manda qué se paga, no el monto: lo que se cobra lo dice G8.
       const inicio = await api.post<{ url: string; token: string }>(
         "/pagos/iniciar",
-        { ...identificador, id_factura: elegida.id_factura, medio },
+        { ...identificador, ...elegida.envio, medio },
       );
       setWebpay(inicio);
     } catch (e) {
@@ -280,34 +340,35 @@ function Pago({
               <Paso numero={1} titulo="Elige la factura" />
             </legend>
             <div className="mt-4 grid gap-3">
-              {facturas.map((f) => (
+              {opciones.map((o) => (
                 <label
-                  key={f.id_factura}
-                  className="flex cursor-pointer items-center gap-4 rounded-2xl border border-border px-4 py-3.5 transition-all hover:border-primary has-[:checked]:border-primary has-[:checked]:bg-surface has-[:checked]:shadow-[0_12px_24px_rgba(47,174,201,0.08)]"
+                  key={o.clave}
+                  className="flex cursor-pointer items-center gap-4 rounded-2xl border border-border px-4 py-3.5 transition-all hover:border-primary has-[:checked]:border-primary has-[:checked]:bg-surface has-[:checked]:shadow-[0_12px_24px_rgba(47,174,201,0.08)] has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60"
                 >
                   <input
                     type="radio"
                     name="factura"
-                    value={f.id_factura}
-                    checked={idFactura === f.id_factura}
+                    value={o.clave}
+                    checked={clave === o.clave}
+                    disabled={!o.disponible}
                     onChange={() => {
-                      setIdFactura(f.id_factura);
+                      setClave(o.clave);
                       setAviso("");
                     }}
                     className="h-4 w-4 accent-primary-bright"
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-foreground">
-                      Factura N° {f.id_factura}
+                      {o.titulo}
                     </span>
-                    {f.vence ? (
+                    {o.detalle ? (
                       <span className="mt-0.5 block text-xs text-muted">
-                        Vence el {fechaCalendario(f.vence, "larga")}
+                        {o.detalle}
                       </span>
                     ) : null}
                   </span>
                   <span className="text-base font-bold text-foreground">
-                    {formatPrecio(f.saldo)}
+                    {formatPrecio(o.monto)}
                   </span>
                 </label>
               ))}
@@ -378,7 +439,7 @@ function Pago({
         <div>
           <p className="text-xs text-muted">Total a pagar</p>
           <p className="text-2xl font-extrabold text-foreground">
-            {elegida ? formatPrecio(elegida.saldo) : "—"}
+            {elegida ? formatPrecio(elegida.monto) : "—"}
           </p>
         </div>
         <button

@@ -47,6 +47,13 @@ import {
   type ResumenPagoDto,
 } from './dto/pagos.dto.js';
 import { urlDelSitio } from '../common/constants/empresas.js';
+import {
+  destinoDeOrden,
+  estadoConvenio,
+  marcaDestino,
+  type DestinoPago,
+  type EstadoConvenio,
+} from '../common/convenios/convenios.js';
 
 type Pagador = Cuenta & {
   nombre: string;
@@ -62,11 +69,15 @@ const INTERRUPTORES: Interruptores = {
   registro: REGISTRO_PAGO_DEFINIDO,
 };
 
+/** Lo que el cliente eligió pagar de un convenio. */
+export type Eleccion = { idConvenio?: number; idCuota?: number };
+
 /**
  * CU-42: pagar una factura con Webpay Plus.
  *
- * Se paga una factura entera, la que el cliente elige (diagrama de G8 del 29-10):
- * se cobra su `saldoExigible`, que da G8 (`SaldoClienteService`), sin abonos.
+ * Se paga la factura que el cliente elige: su `saldoExigible`, que da G8
+ * (`SaldoClienteService`). Si tiene un convenio (sc-87), el cliente elige además
+ * la cuota que toca, o la factura completa indicando el convenio.
  *
  * Al volver de Webpay se confirma la transacción y se le manda el pago a G8, que
  * lo registra (CU-44 y CU-45 son suyos). Recién entonces sale la confirmación al
@@ -106,6 +117,16 @@ export class PagosService {
     }
 
     const facturas = await this.saldos.facturasDe(pagador);
+    const pagables =
+      facturas === null
+        ? null
+        : await Promise.all(
+            facturas
+              .filter(sePuedePagar)
+              .map(async (f) =>
+                pagable(f, await this.convenioDe(pagador.idEmpresa, f)),
+              ),
+          );
     return {
       encontrado: true,
       cliente: {
@@ -113,8 +134,7 @@ export class PagosService {
         rut: pagador.rut === null ? null : enmascararRut(pagador.rut),
       },
       saldo: facturas === null ? null : sumarSaldo(facturas),
-      facturas:
-        facturas === null ? null : facturas.filter(sePuedePagar).map(pagable),
+      facturas: pagables,
       medios: this.medios(interruptores),
     };
   }
@@ -129,6 +149,7 @@ export class PagosService {
     idFactura: number,
     medio: MedioPago,
     interruptores = INTERRUPTORES,
+    eleccion: Eleccion = {},
   ): Promise<InicioPagoDto> {
     const pagador = await this.identificar(id);
     if (!pagador) {
@@ -156,6 +177,12 @@ export class PagosService {
       throw new ServiceUnavailableException(elegido.noDisponible);
     }
 
+    const { monto, destino } = cobro(
+      factura,
+      await this.convenioDe(pagador.idEmpresa, factura),
+      eleccion,
+    );
+
     try {
       const sesion = this.enlaces.firmarSesionPago({
         idEmpresa: pagador.idEmpresa,
@@ -163,9 +190,9 @@ export class PagosService {
         idFactura,
       });
       return await this.webpay.crear(
-        ordenDeCompra(idFactura),
+        ordenDeCompra(idFactura, destino),
         sesion,
-        factura.saldoExigible,
+        monto,
       );
     } catch (error) {
       this.logger.error(
@@ -253,6 +280,7 @@ export class PagosService {
     if (!sesion) throw new NotFoundException('No encontramos ese pago');
 
     const estado = resultadoDe(tx);
+    const destino = destinoDeOrden(tx.ordenCompra);
     return {
       estado,
       monto: tx.monto,
@@ -260,7 +288,32 @@ export class PagosService {
       codigo_autorizacion: estado === 'aprobado' ? tx.codigoAutorizacion : null,
       orden: tx.ordenCompra,
       id_factura: sesion.idFactura,
+      ...(destino && {
+        convenio: { id_convenio: destino.idConvenio, cuota: destino.cuota },
+      }),
     };
+  }
+
+  /**
+   * El convenio de la factura. Si G8 no entrega el detalle, la factura se paga
+   * como siempre: su saldo completo.
+   */
+  private async convenioDe(
+    idEmpresa: number | null,
+    factura: FacturaG8,
+  ): Promise<EstadoConvenio> {
+    if (idEmpresa === null) return { tipo: 'sin_convenio' };
+    try {
+      return estadoConvenio(
+        await this.g8.detalleFactura(idEmpresa, factura.idFactura),
+        factura.saldoExigible,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `No se pudieron leer los convenios de la factura ${factura.idFactura}: ${mensaje(error)}`,
+      );
+      return { tipo: 'sin_convenio' };
+    }
   }
 
   /**
@@ -296,6 +349,16 @@ export class PagosService {
     try {
       const { duplicado, idPago } = await this.g8.registrarPago(pago);
       if (!duplicado) {
+        // sc-87: G8 registra el pago en la factura, pero no en la cuota. Queda
+        // anotado para que la imputen en el CRM.
+        const destino = destinoDeOrden(pago.codigoTransaccion);
+        if (destino) {
+          await this.auditar('PAGO_CUOTA_POR_IMPUTAR', sesion.idCliente, {
+            ...pago,
+            ...destino,
+            idPago,
+          });
+        }
         // RNF-51.1: "inmediatamente". No se espera: el CU-69 no lanza, y lo
         // que pase queda en log_notificacion.
         void this.confirmacion.confirmar({
@@ -484,12 +547,58 @@ function sePuedePagar(f: FacturaG8): boolean {
   return f.aceptaPagos === true && f.saldoExigible > 0;
 }
 
-function pagable(f: FacturaG8): FacturaPagableDto {
+function pagable(f: FacturaG8, estado: EstadoConvenio): FacturaPagableDto {
   return {
     id_factura: f.idFactura,
     saldo: f.saldoExigible,
     vence: f.fechaVencimientoEfectiva,
+    ...(estado.tipo === 'revision' && { requiere_revision: true as const }),
+    ...(estado.tipo === 'convenio' && {
+      convenio: {
+        id_convenio: estado.idConvenio,
+        cuotas: estado.cuotas.map((q, i) => ({
+          id_cuota: q.idCuota,
+          numero: q.numero,
+          vence: q.vence,
+          saldo: q.saldo,
+          pagable: i === 0,
+        })),
+      },
+    }),
   };
+}
+
+/**
+ * Cuánto se cobra y a qué destino, según lo elegido y lo que hay en G8 en este
+ * momento. Con un convenio abierto hay que nombrarlo, aunque sea el único.
+ */
+function cobro(
+  factura: FacturaG8,
+  estado: EstadoConvenio,
+  { idConvenio, idCuota }: Eleccion,
+): { monto: number; destino?: DestinoPago } {
+  if (estado.tipo === 'revision') {
+    throw new ConflictException(
+      'El convenio de esa factura necesita revisión. Escríbenos antes de pagar.',
+    );
+  }
+  const cambio = new ConflictException(
+    'Las cuotas de esa factura cambiaron. Vuelve a cargar tu cuenta.',
+  );
+  if (estado.tipo === 'sin_convenio') {
+    if (idConvenio !== undefined) throw cambio;
+    return { monto: factura.saldoExigible };
+  }
+  if (idConvenio !== estado.idConvenio) throw cambio;
+  if (idCuota === undefined) {
+    return {
+      monto: factura.saldoExigible,
+      destino: { idConvenio, cuota: null },
+    };
+  }
+  const [toca] = estado.cuotas;
+  if (idCuota !== toca.idCuota) throw cambio;
+  return { monto: toca.saldo, destino: { idConvenio, cuota: toca.numero } };
 }
 
 /** Cómo terminó una transacción, según el estado que da Webpay. */
@@ -508,10 +617,21 @@ function resultadoDe(
 
 /**
  * La orden de compra de Webpay: única, de 26 caracteres como máximo, con el
- * número de factura a la vista. Es también el `codigo_transaccion` para G8.
+ * número de factura a la vista y, si es de un convenio, su destino. Es también
+ * el `codigo_transaccion` para G8.
  */
-export function ordenDeCompra(idFactura: number, ahora = Date.now()): string {
-  return `F${idFactura}-${ahora.toString(36)}${randomBytes(3).toString('hex')}`;
+export function ordenDeCompra(
+  idFactura: number,
+  destino?: DestinoPago,
+  ahora = Date.now(),
+): string {
+  if (!destino) {
+    return `F${idFactura}-${ahora.toString(36)}${randomBytes(3).toString('hex')}`;
+  }
+  // ponytail: con ids enormes (factura de 10 dígitos y convenio de 6 en base36)
+  // quedan solo 3 caracteres al azar; hoy quedan 8.
+  const base = `F${idFactura}-${marcaDestino(destino)}-`;
+  return `${base}${randomBytes(4).toString('hex')}`.slice(0, 26);
 }
 
 /** Espacio de nombres de los `request_id` de pagos del portal (UUID v5). */

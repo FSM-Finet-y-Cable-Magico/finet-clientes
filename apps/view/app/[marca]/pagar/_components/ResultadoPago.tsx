@@ -8,6 +8,7 @@ import { formatPrecio, fechaInstante } from "@/app/_lib/formato";
 import { useMarca } from "@/app/_lib/marca";
 import PanelAviso from "@/app/components/PanelAviso";
 import { rutaMarca } from "@/app/_lib/company";
+import { API_URL } from "@/app/_lib/consts";
 
 /** Lo que Transbank dice del pago, a través del backend. */
 type Detalle = {
@@ -17,6 +18,8 @@ type Detalle = {
   codigo_autorizacion: string | null;
   orden: string;
   id_factura: number;
+  /** Si fue de un convenio. `cuota: null` es la factura completa. */
+  convenio?: { id_convenio: number; cuota: number | null };
 };
 
 type Vista =
@@ -74,7 +77,11 @@ export default function ResultadoPago({
 
   return (
     <div className="mx-auto max-w-md">
-      <Resultado vista={vistaDe(resultado, detalle)} detalle={detalle} />
+      <Resultado
+        vista={vistaDe(resultado, detalle)}
+        detalle={detalle}
+        token={token}
+      />
     </div>
   );
 }
@@ -89,7 +96,24 @@ function vistaDe(resultado: string | null, detalle: Detalle | null): Vista {
   return resultado === "cancelado" ? "cancelado" : "error";
 }
 
-function Resultado({ vista, detalle }: { vista: Vista; detalle: Detalle | null }) {
+/** "la cuota 1 del convenio N° 5 (factura N° 101)", o la factura. */
+function loPagado({ id_factura, convenio }: Detalle): string {
+  if (!convenio) return `la factura N° ${id_factura}`;
+  const deConvenio = `convenio N° ${convenio.id_convenio}`;
+  return convenio.cuota
+    ? `la cuota ${convenio.cuota} del ${deConvenio} (factura N° ${id_factura})`
+    : `la factura N° ${id_factura} completa (${deConvenio})`;
+}
+
+function Resultado({
+  vista,
+  detalle,
+  token,
+}: {
+  vista: Vista;
+  detalle: Detalle | null;
+  token: string | null;
+}) {
   switch (vista) {
     case "aprobado":
       return (
@@ -100,8 +124,7 @@ function Resultado({ vista, detalle }: { vista: Vista; detalle: Detalle | null }
         >
           {detalle ? (
             <p className="mt-2 text-sm text-muted">
-              Pagaste {formatPrecio(detalle.monto)} de la factura N°{" "}
-              {detalle.id_factura}.
+              Pagaste {formatPrecio(detalle.monto)} de {loPagado(detalle)}.
             </p>
           ) : null}
           {detalle ? <DatosPago detalle={detalle} /> : null}
@@ -123,6 +146,18 @@ function Resultado({ vista, detalle }: { vista: Vista; detalle: Detalle | null }
             autorización.
           </p>
           {detalle ? <DatosPago detalle={detalle} /> : null}
+          {token ? (
+            <>
+              {/* El mismo retorno de Webpay: vuelve a registrar, sin cobrar. */}
+              <a
+                href={`${API_URL}/pagos/webpay/retorno?token_ws=${encodeURIComponent(token)}`}
+                className="mt-6 inline-flex items-center rounded-full border border-primary px-6 py-2.5 text-sm font-semibold text-foreground transition-all hover:bg-surface"
+              >
+                Reintentar el registro
+              </a>
+              <p className="mt-2 text-xs text-muted">No se te cobrará de nuevo.</p>
+            </>
+          ) : null}
           <EnlaceWhatsApp />
         </PanelAviso>
       );

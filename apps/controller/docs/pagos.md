@@ -45,6 +45,20 @@ duplica el pago.
 Las dos filas guardan lo necesario para reenviarlo o revisarlo (factura, monto, fecha, código de
 autorización, orden y token). Nunca datos de la tarjeta.
 
+## Cuotas de convenios (sc-87)
+
+Si la factura tiene un convenio aprobado con cuotas pendientes, el cliente elige **la cuota que
+toca** (en orden) o **la factura completa indicando el convenio**; nada viene preseleccionado.
+
+- `GET /resumen` agrega a la factura `convenio: { id_convenio, cuotas: [{ id_cuota, numero, vence,
+  saldo, pagable }] }`, o `requiere_revision: true` (no se cobra).
+- `POST /iniciar` acepta `id_convenio` e `id_cuota`; 409 si no coinciden con lo que hay en G8.
+- El destino va en la orden de compra (`F101-C5Q1-…`), sale en el resultado y en el comprobante.
+- Con un pago `pendiente`, "Reintentar el registro" vuelve al retorno: registra sin cobrar de nuevo.
+
+**G8 no marca la cuota como pagada.** El cálculo, los límites y lo que hay que pedirle están en
+[`docs/pendientes-crm-sc-87.md`](../../../docs/pendientes-crm-sc-87.md).
+
 ## Endpoints
 
 ### `GET /api/pagos/resumen?rut=… | ?t=…`

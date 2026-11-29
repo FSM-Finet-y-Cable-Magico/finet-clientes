@@ -91,7 +91,7 @@ describe('PagosService', () => {
     firmarSesionPago: jest.Mock;
     verificarSesionPago: jest.Mock;
   };
-  let g8: { registrarPago: jest.Mock };
+  let g8: { registrarPago: jest.Mock; detalleFactura: jest.Mock };
   let webpay: {
     crear: jest.Mock;
     confirmar: jest.Mock;
@@ -115,6 +115,7 @@ describe('PagosService', () => {
       verificarSesionPago: jest.fn().mockReturnValue(SESION),
     };
     g8 = {
+      detalleFactura: jest.fn().mockResolvedValue({ convenios: [], pagos: [] }),
       registrarPago: jest
         .fn()
         .mockResolvedValue({ idPago: 9001, duplicado: false }),
@@ -160,6 +161,117 @@ describe('PagosService', () => {
       | { data: { id_entidad_afectada: number; valor_nuevo: object } }
       | undefined;
   }
+
+  // ─── Convenios ───
+
+  /** La factura 101 con un convenio de dos cuotas. */
+  const CONVENIO = {
+    convenios: [
+      {
+        idConvenio: 5,
+        estado: 'APROBADO',
+        fechaAprobacion: '2026-10-01T00:00:00.000Z',
+        fechaRegistro: '2026-10-01T00:00:00.000Z',
+        cuotas: [1, 2].map((numero) => ({
+          idCuota: 10 + numero,
+          numero,
+          monto: 7000,
+          fechaVencimiento: `2026-1${numero}-05T00:00:00.000Z`,
+          estado: 'PENDIENTE',
+        })),
+      },
+    ],
+    pagos: [],
+  };
+
+  describe('convenios (sc-87)', () => {
+    const pagar = (eleccion: { idConvenio?: number; idCuota?: number }) =>
+      service.iniciar(
+        { rut: '123456785' },
+        101,
+        'webpay',
+        ENCENDIDOS,
+        eleccion,
+      );
+    beforeEach(() => {
+      g8.detalleFactura.mockResolvedValue(CONVENIO);
+    });
+
+    it('el resumen trae las cuotas y solo la primera se puede pagar', async () => {
+      const r = await service.resumen({ rut: '123456785' }, ENCENDIDOS);
+
+      expect(g8.detalleFactura).toHaveBeenCalledWith(1, 101);
+      expect(r.facturas?.[0].convenio).toMatchObject({
+        id_convenio: 5,
+        cuotas: [{ pagable: true }, { pagable: false }],
+      });
+    });
+
+    it('una cuota: cobra su saldo y deja el destino en la orden', async () => {
+      await pagar({ idConvenio: 5, idCuota: 11 });
+
+      expect(webpay.crear).toHaveBeenCalledWith(
+        expect.stringMatching(/^F101-C5Q1-[0-9a-f]{8}$/),
+        's.firmada',
+        7000,
+      );
+    });
+
+    it('la factura completa con su convenio: cobra el saldo de la factura', async () => {
+      await pagar({ idConvenio: 5 });
+
+      expect(webpay.crear).toHaveBeenCalledWith(
+        expect.stringMatching(/^F101-C5Q0-/),
+        's.firmada',
+        14990,
+      );
+    });
+
+    it.each([
+      ['sin elegir convenio', {}],
+      ['otro convenio', { idConvenio: 6 }],
+      ['una cuota fuera de orden', { idConvenio: 5, idCuota: 12 }],
+    ])('%s: 409 y no se cobra', async (_caso, eleccion) => {
+      await expect(pagar(eleccion)).rejects.toBeInstanceOf(ConflictException);
+      expect(webpay.crear).not.toHaveBeenCalled();
+    });
+
+    it('cuotas que suman más que la factura: no se cobra', async () => {
+      saldos.facturasDe.mockResolvedValue([
+        { ...FACTURAS[0], saldoExigible: 9000 },
+      ]);
+
+      await expect(
+        pagar({ idConvenio: 5, idCuota: 11 }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(webpay.crear).not.toHaveBeenCalled();
+    });
+
+    it('sin el detalle de G8, la factura se paga como siempre', async () => {
+      g8.detalleFactura.mockRejectedValue(new ErrorIntegracionG8(404, 'no'));
+
+      await pagar({});
+
+      expect(webpay.crear).toHaveBeenCalledWith(
+        expect.any(String),
+        's.firmada',
+        14990,
+      );
+    });
+
+    it('pago de cuota registrado: queda anotado para imputarlo en el CRM', async () => {
+      webpay.confirmar.mockResolvedValue({
+        ...APROBADA,
+        ordenCompra: 'F101-C5Q1-ab12cd34',
+      });
+
+      await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+      expect(
+        auditoria('PAGO_CUOTA_POR_IMPUTAR')?.data.valor_nuevo,
+      ).toMatchObject({ idPago: 9001, idConvenio: 5, cuota: 1 });
+    });
+  });
 
   // ─── Resumen ─────────────────────────────────────────────────────────────
 

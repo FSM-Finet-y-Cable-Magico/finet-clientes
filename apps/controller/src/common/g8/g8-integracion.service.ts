@@ -48,6 +48,33 @@ const respuestaFacturas = z.object({
 });
 
 /**
+ * sc-87: del detalle de una factura (`GET …/invoices/:id`) solo se leen los
+ * convenios y los pagos. El resto (eventos, cargos, cambios) es interno de G8 y
+ * se descarta. Los montos llegan como texto (Decimal).
+ */
+const detalleFactura = z.object({
+  convenios: z.array(
+    z.object({
+      idConvenio: z.number(),
+      estado: z.string(),
+      fechaAprobacion: z.string().nullish(),
+      fechaRegistro: z.string(),
+      cuotas: z.array(
+        z.object({
+          idCuota: z.number(),
+          numero: z.number(),
+          monto: z.coerce.number(),
+          fechaVencimiento: z.string(),
+          estado: z.string(),
+        }),
+      ),
+    }),
+  ),
+  pagos: z.array(z.object({ monto: z.coerce.number(), fechaPago: z.string() })),
+});
+export type DetalleFacturaG8 = z.infer<typeof detalleFactura>;
+
+/**
  * §4: el pago que la pasarela confirmó. G8 lo valida (factura, empresa, saldo,
  * sobrepago y duplicidad) y lo registra; G2 no toca Factura ni Pago.
  * `requestId` y `codigoTransaccion` lo hacen idempotente: repetirlo no crea un
@@ -139,6 +166,27 @@ export class G8IntegracionService {
       fechaVencimientoEfectiva: f.fechaVencimientoEfectiva ?? null,
       aceptaPagos: f.aceptaPagos ?? null,
     }));
+  }
+
+  /** sc-87: los convenios y pagos de una factura. */
+  async detalleFactura(
+    idEmpresa: number,
+    idFactura: number,
+  ): Promise<DetalleFacturaG8> {
+    const { base, apiKey } = this.configuracion();
+    const url = new URL(`${RUTA_FACTURAS_G8}/${idFactura}`, base);
+    url.searchParams.set('id_empresa', String(idEmpresa));
+
+    const res = await this.pedir(url, { method: 'GET' }, apiKey);
+    const json: unknown = await res.json().catch(() => null);
+    const leido = detalleFactura.safeParse(json);
+    if (!leido.success) {
+      throw new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status} sin el detalle de la factura`,
+      );
+    }
+    return leido.data;
   }
 
   /**

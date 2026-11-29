@@ -22,17 +22,22 @@ export const IdentificadorPagoDto = z
 export type IdentificadorPagoDto = z.infer<typeof IdentificadorPagoDto>;
 
 /**
- * Se paga una factura entera, la que el cliente elige (diagrama de G8 del 29-10
- * y su §4 del 02-10: `id_factura` obligatorio). No hay campo de monto: lo que se
- * cobra es el `saldoExigible` que da G8.
+ * Se paga la factura que el cliente elige (`id_factura` obligatorio, §4 de G8):
+ * entera o, si tiene convenio, una de sus cuotas (sc-87). No hay campo de monto:
+ * lo calcula el servidor con lo que da G8.
  */
 export const IniciarPagoDto = z
   .object({
     ...identificadorShape,
     id_factura: z.number().int().positive(),
     medio: z.enum(IDS_MEDIOS_PAGO),
+    id_convenio: z.number().int().positive().optional(),
+    id_cuota: z.number().int().positive().optional(),
   })
-  .refine(unoSolo, { message: MENSAJE_UNO_SOLO });
+  .refine(unoSolo, { message: MENSAJE_UNO_SOLO })
+  .refine((v) => v.id_cuota === undefined || v.id_convenio !== undefined, {
+    message: 'Indica el convenio de la cuota',
+  });
 export type IniciarPagoDto = z.infer<typeof IniciarPagoDto>;
 
 /** El token de una transacción de Webpay: 64 caracteres. */
@@ -89,6 +94,20 @@ export interface FacturaPagableDto {
   saldo: number;
   /** El vencimiento con prórroga (`YYYY-MM-DD`), si G8 lo dio. */
   vence: string | null;
+  /** sc-87: el convenio abierto de la factura, con sus cuotas pendientes. */
+  convenio?: {
+    id_convenio: number;
+    cuotas: {
+      id_cuota: number;
+      numero: number;
+      vence: string;
+      saldo: number;
+      /** Solo la que toca: las cuotas se pagan en orden. */
+      pagable: boolean;
+    }[];
+  };
+  /** Los datos del convenio no cuadran: la factura no se cobra en línea. */
+  requiere_revision?: true;
 }
 
 /** Para ir a Webpay: su formulario y el token que se le manda por POST. */
@@ -107,4 +126,6 @@ export interface ResultadoWebpayRespuestaDto {
   codigo_autorizacion: string | null;
   orden: string;
   id_factura: number;
+  /** sc-87: si fue de un convenio. `cuota: null` es la factura completa. */
+  convenio?: { id_convenio: number; cuota: number | null };
 }
