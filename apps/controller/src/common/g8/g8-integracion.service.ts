@@ -140,6 +140,55 @@ export class ErrorIntegracionG8 extends Error {
   }
 }
 
+/**
+ * Un pedido a G8 con su reintento. Un 4xx no se arregla reintentando: se
+ * informa con su código y sin el cuerpo, que podría repetir datos del pedido.
+ * `autorizacion` es la clave de API o el token de sesión (sc-87): nunca sale en
+ * un mensaje.
+ */
+export async function pedirAG8(
+  url: URL,
+  init: RequestInit,
+  autorizacion: Record<string, string>,
+): Promise<Response> {
+  let ultimoError = new ErrorIntegracionG8(null, 'G8 no respondió');
+  for (let intento = 0; intento <= REINTENTOS_G8; intento++) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...init,
+        headers: {
+          Accept: 'application/json',
+          ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...autorizacion,
+        },
+        // La clave de API no sigue redirecciones hacia otro host.
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_G8_MS),
+      });
+    } catch (error) {
+      ultimoError = new ErrorIntegracionG8(
+        null,
+        `G8 no respondió (${error instanceof Error ? error.name : 'error de red'})`,
+      );
+      continue;
+    }
+
+    if (res.status >= 500) {
+      ultimoError = new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status}`,
+      );
+      continue;
+    }
+    if (!res.ok) {
+      throw new ErrorIntegracionG8(res.status, `G8 respondió ${res.status}`);
+    }
+    return res;
+  }
+  throw ultimoError;
+}
+
 @Injectable()
 export class G8IntegracionService {
   constructor(private readonly config: ConfigService) {}
@@ -236,51 +285,8 @@ export class G8IntegracionService {
     await this.pedir(url, { method: 'POST', body }, apiKey);
   }
 
-  /**
-   * Un pedido con su reintento. Un 4xx no se arregla reintentando: se informa
-   * con su código y sin el cuerpo, que podría repetir datos del pedido.
-   */
-  private async pedir(
-    url: URL,
-    init: RequestInit,
-    apiKey: string,
-  ): Promise<Response> {
-    let ultimoError = new ErrorIntegracionG8(null, 'G8 no respondió');
-    for (let intento = 0; intento <= REINTENTOS_G8; intento++) {
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          ...init,
-          headers: {
-            Accept: 'application/json',
-            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-            'X-API-KEY': apiKey,
-          },
-          // La clave de API no sigue redirecciones hacia otro host.
-          redirect: 'error',
-          signal: AbortSignal.timeout(TIMEOUT_G8_MS),
-        });
-      } catch (error) {
-        ultimoError = new ErrorIntegracionG8(
-          null,
-          `G8 no respondió (${error instanceof Error ? error.name : 'error de red'})`,
-        );
-        continue;
-      }
-
-      if (res.status >= 500) {
-        ultimoError = new ErrorIntegracionG8(
-          res.status,
-          `G8 respondió ${res.status}`,
-        );
-        continue;
-      }
-      if (!res.ok) {
-        throw new ErrorIntegracionG8(res.status, `G8 respondió ${res.status}`);
-      }
-      return res;
-    }
-    throw ultimoError;
+  private pedir(url: URL, init: RequestInit, apiKey: string) {
+    return pedirAG8(url, init, { 'X-API-KEY': apiKey });
   }
 
   /**

@@ -17,6 +17,23 @@ export const RUTA_PAGOS_G8 = '/api/integrations/g2/payments';
 export const rutaResultadoWifiG8 = (idTicket: number) =>
   `/api/integrations/g2/tickets/${idTicket}/wifi-result`;
 
+/**
+ * sc-87: la API interna del CRM, la que usan sus propias pantallas. Se entra con
+ * un usuario del Portal por empresa (rol Comercial), porque la integración G2 no
+ * acepta la cuota ni el convenio de un pago.
+ */
+export const RUTA_LOGIN_G8 = '/api/auth/login';
+
+/** sc-87: saldo, imputado y estado de cada cuota de un convenio, con reversas. */
+export const rutaImputacionesG8 = (idConvenio: number) =>
+  `/api/commercial/agreements/${idConvenio}/allocations`;
+
+/**
+ * Tras un usuario rechazado, cuánto se espera antes de volver a probarlo: cada
+ * intento queda como LOGIN_FALLIDO en la auditoría del CRM.
+ */
+export const ESPERA_TRAS_LOGIN_RECHAZADO_MS = 60_000;
+
 /** Cuánto se espera cada intento antes de darlo por cortado. */
 export const TIMEOUT_G8_MS = 8_000;
 
