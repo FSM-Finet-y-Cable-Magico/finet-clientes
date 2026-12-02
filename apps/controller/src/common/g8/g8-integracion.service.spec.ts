@@ -210,6 +210,124 @@ describe('G8IntegracionService', () => {
     });
   });
 
+  describe('detalleFactura (sc-87)', () => {
+    /** `GET …/g2/invoices/101?id_empresa=1` del CRM (`e4e4239`), recortado. */
+    const DETALLE = {
+      idFactura: 101,
+      monto: '14990.00',
+      saldoExigible: 7990,
+      convenios: [
+        {
+          idConvenio: 5,
+          idEmpresa: 1,
+          estado: 'APROBADO',
+          fechaAprobacion: '2026-10-01T20:00:00.000Z',
+          fechaRegistro: '2026-10-01T19:00:00.000Z',
+          cuotas: [
+            {
+              idCuota: 11,
+              numero: 1,
+              monto: '7000.00',
+              fechaVencimiento: '2026-11-05T00:00:00.000Z',
+              estado: 'PAGADA',
+            },
+            {
+              idCuota: 12,
+              numero: 2,
+              monto: '7990.00',
+              fechaVencimiento: '2026-12-05T00:00:00.000Z',
+              estado: 'PENDIENTE',
+            },
+          ],
+        },
+      ],
+      pagos: [
+        {
+          idPago: 9100,
+          monto: '7000.00',
+          fechaPago: '2026-11-01T12:00:00.000Z',
+          pasarela: 'webpay',
+          codigoTransaccion: 'F101-C5Q1-ab12cd34',
+        },
+        {
+          idPago: 9050,
+          monto: '5000.00',
+          fechaPago: '2026-10-20T12:00:00.000Z',
+          pasarela: 'Caja',
+          codigoTransaccion: null,
+        },
+      ],
+      prorrogas: [],
+      cargos: [],
+    };
+
+    it('lee los convenios con sus cuotas y los pagos con su código de transacción', async () => {
+      fetchMock.mockResolvedValue(respuesta(200, DETALLE));
+
+      const detalle = await service.detalleFactura(1, 101);
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect((url as URL).href).toBe(
+        'https://g8.test/api/integrations/g2/invoices/101?id_empresa=1',
+      );
+      expect((init?.headers as Record<string, string>)['X-API-KEY']).toBe(
+        API_KEY,
+      );
+      expect(detalle).toEqual({
+        convenios: [
+          {
+            idConvenio: 5,
+            estado: 'APROBADO',
+            cuotas: [
+              { idCuota: 11, numero: 1 },
+              { idCuota: 12, numero: 2 },
+            ],
+          },
+        ],
+        pagos: [
+          { idPago: 9100, codigoTransaccion: 'F101-C5Q1-ab12cd34' },
+          { idPago: 9050, codigoTransaccion: null },
+        ],
+      });
+    });
+
+    it('solo exige lo que usa: si cambia otro campo, las facturas se siguen pagando', async () => {
+      fetchMock.mockResolvedValue(
+        respuesta(200, {
+          convenios: [
+            {
+              idConvenio: 5,
+              estado: 'APROBADO',
+              cuotas: [{ idCuota: 12, numero: 2 }],
+            },
+          ],
+          pagos: [{ idPago: 9100 }],
+        }),
+      );
+
+      await expect(service.detalleFactura(1, 101)).resolves.toEqual({
+        convenios: [
+          {
+            idConvenio: 5,
+            estado: 'APROBADO',
+            cuotas: [{ idCuota: 12, numero: 2 }],
+          },
+        ],
+        pagos: [{ idPago: 9100, codigoTransaccion: null }],
+      });
+    });
+
+    it('sin los convenios o sin los pagos es un error: no se sabe si tiene convenio', async () => {
+      fetchMock.mockResolvedValue(
+        respuesta(200, { idFactura: 101, convenios: [] }),
+      );
+
+      await expect(service.detalleFactura(1, 101)).rejects.toMatchObject({
+        status: 200,
+      });
+    });
+  });
+
   describe('registrarPago (§4)', () => {
     /** Los valores del request de referencia de G8 (02-10-2026, §4). */
     const PAGO = {

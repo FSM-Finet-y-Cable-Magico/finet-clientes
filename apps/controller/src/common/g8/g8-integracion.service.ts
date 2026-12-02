@@ -48,6 +48,38 @@ const respuestaFacturas = z.object({
 });
 
 /**
+ * sc-87: del detalle de una factura (`GET …/invoices/:id`) se lee solo lo que se
+ * usa: qué convenios tiene (las cuotas, para saber el id de cada una) y el
+ * código de transacción de sus pagos, para no registrar dos veces el mismo. Si
+ * el detalle no se puede leer, las facturas con convenio no se cobran (P2): por
+ * eso no se exige nada más.
+ */
+const detalleFactura = z.object({
+  convenios: z.array(
+    z.object({
+      idConvenio: z.number(),
+      estado: z.string(),
+      cuotas: z.array(z.object({ idCuota: z.number(), numero: z.number() })),
+    }),
+  ),
+  pagos: z.array(
+    z.object({
+      idPago: z.number(),
+      codigoTransaccion: z.string().nullish(),
+    }),
+  ),
+});
+
+export type DetalleFacturaG8 = {
+  convenios: {
+    idConvenio: number;
+    estado: string;
+    cuotas: { idCuota: number; numero: number }[];
+  }[];
+  pagos: { idPago: number; codigoTransaccion: string | null }[];
+};
+
+/**
  * §4: el pago que la pasarela confirmó. G8 lo valida (factura, empresa, saldo,
  * sobrepago y duplicidad) y lo registra; G2 no toca Factura ni Pago.
  * `requestId` y `codigoTransaccion` lo hacen idempotente: repetirlo no crea un
@@ -113,6 +145,55 @@ export class ErrorIntegracionG8 extends Error {
   }
 }
 
+/**
+ * Un pedido a G8 con su reintento. Un 4xx no se arregla reintentando: se
+ * informa con su código y sin el cuerpo, que podría repetir datos del pedido.
+ * `autorizacion` es la clave de API o el token de sesión (sc-87): nunca sale en
+ * un mensaje.
+ */
+export async function pedirAG8(
+  url: URL,
+  init: RequestInit,
+  autorizacion: Record<string, string>,
+): Promise<Response> {
+  let ultimoError = new ErrorIntegracionG8(null, 'G8 no respondió');
+  for (let intento = 0; intento <= REINTENTOS_G8; intento++) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...init,
+        headers: {
+          Accept: 'application/json',
+          ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...autorizacion,
+        },
+        // La clave de API no sigue redirecciones hacia otro host.
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_G8_MS),
+      });
+    } catch (error) {
+      ultimoError = new ErrorIntegracionG8(
+        null,
+        `G8 no respondió (${error instanceof Error ? error.name : 'error de red'})`,
+      );
+      continue;
+    }
+
+    if (res.status >= 500) {
+      ultimoError = new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status}`,
+      );
+      continue;
+    }
+    if (!res.ok) {
+      throw new ErrorIntegracionG8(res.status, `G8 respondió ${res.status}`);
+    }
+    return res;
+  }
+  throw ultimoError;
+}
+
 @Injectable()
 export class G8IntegracionService {
   constructor(private readonly config: ConfigService) {}
@@ -139,6 +220,37 @@ export class G8IntegracionService {
       fechaVencimientoEfectiva: f.fechaVencimientoEfectiva ?? null,
       aceptaPagos: f.aceptaPagos ?? null,
     }));
+  }
+
+  /** sc-87: los convenios y pagos de una factura. */
+  async detalleFactura(
+    idEmpresa: number,
+    idFactura: number,
+  ): Promise<DetalleFacturaG8> {
+    const { base, apiKey } = this.configuracion();
+    const url = new URL(`${RUTA_FACTURAS_G8}/${idFactura}`, base);
+    url.searchParams.set('id_empresa', String(idEmpresa));
+
+    const res = await this.pedir(url, { method: 'GET' }, apiKey);
+    const json: unknown = await res.json().catch(() => null);
+    const leido = detalleFactura.safeParse(json);
+    if (!leido.success) {
+      throw new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status} sin el detalle de la factura`,
+      );
+    }
+    return {
+      convenios: leido.data.convenios.map((c) => ({
+        idConvenio: c.idConvenio,
+        estado: c.estado,
+        cuotas: c.cuotas.map((q) => ({ idCuota: q.idCuota, numero: q.numero })),
+      })),
+      pagos: leido.data.pagos.map((p) => ({
+        idPago: p.idPago,
+        codigoTransaccion: p.codigoTransaccion ?? null,
+      })),
+    };
   }
 
   /**
@@ -188,51 +300,8 @@ export class G8IntegracionService {
     await this.pedir(url, { method: 'POST', body }, apiKey);
   }
 
-  /**
-   * Un pedido con su reintento. Un 4xx no se arregla reintentando: se informa
-   * con su código y sin el cuerpo, que podría repetir datos del pedido.
-   */
-  private async pedir(
-    url: URL,
-    init: RequestInit,
-    apiKey: string,
-  ): Promise<Response> {
-    let ultimoError = new ErrorIntegracionG8(null, 'G8 no respondió');
-    for (let intento = 0; intento <= REINTENTOS_G8; intento++) {
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          ...init,
-          headers: {
-            Accept: 'application/json',
-            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-            'X-API-KEY': apiKey,
-          },
-          // La clave de API no sigue redirecciones hacia otro host.
-          redirect: 'error',
-          signal: AbortSignal.timeout(TIMEOUT_G8_MS),
-        });
-      } catch (error) {
-        ultimoError = new ErrorIntegracionG8(
-          null,
-          `G8 no respondió (${error instanceof Error ? error.name : 'error de red'})`,
-        );
-        continue;
-      }
-
-      if (res.status >= 500) {
-        ultimoError = new ErrorIntegracionG8(
-          res.status,
-          `G8 respondió ${res.status}`,
-        );
-        continue;
-      }
-      if (!res.ok) {
-        throw new ErrorIntegracionG8(res.status, `G8 respondió ${res.status}`);
-      }
-      return res;
-    }
-    throw ultimoError;
+  private pedir(url: URL, init: RequestInit, apiKey: string) {
+    return pedirAG8(url, init, { 'X-API-KEY': apiKey });
   }
 
   /**

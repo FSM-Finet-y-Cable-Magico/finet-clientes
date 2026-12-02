@@ -36,6 +36,8 @@ describe('PagosController', () => {
       { rut: '123456785' },
       101,
       'webpay',
+      undefined,
+      { idConvenio: undefined, idCuota: undefined },
     );
   });
 

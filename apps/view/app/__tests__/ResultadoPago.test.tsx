@@ -61,6 +61,31 @@ describe('ResultadoPago', () => {
     );
   });
 
+  it('una cuota: dice cuál y de qué convenio', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce(
+      respuesta({ ...APROBADO, convenio: { id_convenio: 5, cuota: 1 } }),
+    );
+
+    render(<ResultadoPago resultado="aprobado" token={TOKEN} />);
+
+    expect(
+      await screen.findByText(/la cuota 1 del convenio n° 5 \(factura n° 101\)/i),
+    ).toBeInTheDocument();
+  });
+
+  it('pendiente: reintenta el registro por el mismo retorno, sin cobrar de nuevo', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce(respuesta(APROBADO));
+
+    render(<ResultadoPago resultado="pendiente" token={TOKEN} />);
+
+    expect(
+      await screen.findByRole('link', { name: /reintentar el registro/i }),
+    ).toHaveAttribute(
+      'href',
+      expect.stringContaining(`/pagos/webpay/retorno?token_ws=${TOKEN}`),
+    );
+  });
+
   it('anulado porque G8 no lo pudo aplicar', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce(
       respuesta({ ...APROBADO, estado: 'anulado', codigo_autorizacion: null }),

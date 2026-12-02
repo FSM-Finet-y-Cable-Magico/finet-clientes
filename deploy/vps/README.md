@@ -23,6 +23,9 @@ la dirección con la que se llaman entre ellos, así que un puerto se cambia en 
 2. **Armar la configuración, fuera del repo.**
    - Las claves de otros grupos (G8 y G3), la de fast.com y las `OPENAI_*` del asistente entran por la
      entrada estándar. No se guarda ninguna copia.
+   - De G8 entran también el usuario Comercial del Portal en el CRM de cada empresa:
+     `INTEGRACION_G8_FINET_USUARIO/_CLAVE` e `INTEGRACION_G8_CABLE_MAGICO_USUARIO/_CLAVE`. Lo crea el
+     CRM. Sin él, las facturas con convenio no se cobran en línea (sc-87).
    - El resto se genera en el servidor.
 
    ```sh
@@ -110,6 +113,15 @@ docker compose -f deploy/vps/docker-compose.yml up -d --build
 ```
 
 Si llegaron migraciones nuevas, antes se corre el `migrate deploy` del paso 3.
+
+**Usuarios del CRM (sc-87), en una instalación anterior al 02-12.** `crear-config.sh` no pisa un
+`controller.env` que ya existe, así que se agregan a mano. Al pegarlas, las claves no quedan en el
+historial de la terminal:
+
+```sh
+cat >> /srv/finet/grupo2/config/controller.env   # pegar las 4 líneas INTEGRACION_G8_*_USUARIO/_CLAVE y cerrar con Ctrl-D
+docker compose -f deploy/vps/docker-compose.yml up -d --force-recreate controller
+```
 
 El asistente va primero: el backend le manda la empresa del sitio (`companyId`) y un `finet-chatbot`
 anterior a eso rechaza el mensaje. Antes de actualizar el backend, copia la versión del asistente que

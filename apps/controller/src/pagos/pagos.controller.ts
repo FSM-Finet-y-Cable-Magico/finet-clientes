@@ -45,7 +45,7 @@ export class PagosController {
   }
 
   /**
-   * POST /pagos/iniciar { rut | t, id_factura, medio: 'webpay' }
+   * POST /pagos/iniciar { rut | t, id_factura, medio, id_convenio?, id_cuota? }
    *
    * 200 { url, token }: la vista manda al cliente al formulario de Webpay con
    * `token_ws` por POST. 404 cuenta no encontrada · 409 factura que no se puede
@@ -56,8 +56,11 @@ export class PagosController {
   iniciar(
     @Body(new ZodValidationPipe(IniciarPagoDto)) body: IniciarPagoDto,
   ): Promise<InicioPagoDto> {
-    const { medio, id_factura, ...identificador } = body;
-    return this.pagos.iniciar(identificador, id_factura, medio);
+    const { medio, id_factura, id_convenio, id_cuota, ...identificador } = body;
+    return this.pagos.iniciar(identificador, id_factura, medio, undefined, {
+      idConvenio: id_convenio,
+      idCuota: id_cuota,
+    });
   }
 
   /**

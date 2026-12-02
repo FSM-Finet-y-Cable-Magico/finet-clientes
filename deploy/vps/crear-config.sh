@@ -92,8 +92,9 @@ WHATSAPP_NUMBER="+56 9 4500 2319"
 CHATWOOT_WEBHOOK_SECRET=$(secreto)
 EOF
 
-# Claves externas: solo estos nombres.
-printf '%s\n' "$EXTERNO" | grep -E '^(INTEGRACION_G8_API_URL|INTEGRACION_G8_API_KEY|G3_API_URL|G3_API_KEY|G3_WIFI_PUBLIC_KEY|FAST_API_URL|FAST_TOKEN)=' \
+# Claves externas: solo estos nombres. INTEGRACION_G8_*_USUARIO/_CLAVE son el
+# usuario Comercial del Portal en el CRM, uno por empresa (sc-87).
+printf '%s\n' "$EXTERNO" | grep -E '^(INTEGRACION_G8_API_URL|INTEGRACION_G8_API_KEY|INTEGRACION_G8_(FINET|CABLE_MAGICO)_(USUARIO|CLAVE)|G3_API_URL|G3_API_KEY|G3_WIFI_PUBLIC_KEY|FAST_API_URL|FAST_TOKEN)=' \
   >> "$G2_CONFIG/controller.env" || true
 printf '%s\n' "$EXTERNO" | grep -E '^(SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASS|MAIL_FROM|SMTP_COMPANIES|SMTP_[A-Z0-9_]+_(HOST|PORT|USER|PASSWORD|FROM|FROM_NAME))=' \
   >> "$G2_CONFIG/controller.env" || true
