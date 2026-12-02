@@ -26,10 +26,15 @@ import {
 import {
   ErrorIntegracionG8,
   G8IntegracionService,
+  type DetalleFacturaG8,
   type FacturaG8,
   type PagoG8,
+  type RegistroPagoG8,
 } from '../common/g8/g8-integracion.service.js';
-import { G8InternoService } from '../common/g8/g8-interno.service.js';
+import {
+  G8InternoService,
+  type PagoConvenioG8,
+} from '../common/g8/g8-interno.service.js';
 import { ConfirmacionPagoService } from '../notificaciones/confirmacion-pago.service.js';
 import {
   MEDIOS_PAGO,
@@ -82,8 +87,9 @@ export type Eleccion = { idConvenio?: number; idCuota?: number };
  * cuotas son los del CRM (`G8InternoService`).
  *
  * Al volver de Webpay se confirma la transacción y se le manda el pago a G8, que
- * lo registra (CU-44 y CU-45 son suyos). Recién entonces sale la confirmación al
- * cliente (CU-69).
+ * lo registra (CU-44 y CU-45 son suyos): por G2 la factura, y por la API interna
+ * del CRM el pago de una cuota o de un convenio, con sus imputaciones. Recién
+ * entonces sale la confirmación al cliente (CU-69).
  *
  * No hay tabla de pagos pendientes: a quién y qué factura se cobra viaja firmado
  * en el `session_id` de Webpay (`EnlacePagoService`).
@@ -332,7 +338,8 @@ export class PagosService {
 
   /**
    * Webpay aprobó: el pago se le manda a G8. Si lo registra por primera vez,
-   * sale la confirmación del CU-69.
+   * sale la confirmación del CU-69. Solo se anula en Webpay si G8 lo rechaza:
+   * si no se sabe, queda pendiente y se puede reintentar sin cobrar de nuevo.
    */
   private async registrar(
     tx: TransaccionWebpay,
@@ -350,10 +357,15 @@ export class PagosService {
       codigoTransaccion: tx.ordenCompra,
       pasarela: PASARELA_G8,
     };
+    // sc-87: si es de un convenio, a qué se imputa (va en la orden de compra).
+    const destino = destinoDeOrden(pago.codigoTransaccion);
+    const anotado = destino
+      ? { ...pago, idConvenio: destino.idConvenio, cuota: destino.cuota }
+      : pago;
 
     if (!registroDefinido) {
       await this.auditar('PAGO_SIN_REGISTRAR', sesion.idCliente, {
-        ...pago,
+        ...anotado,
         token,
         motivo: 'el registro de pagos de G8 no está disponible',
       });
@@ -361,18 +373,10 @@ export class PagosService {
     }
 
     try {
-      const { duplicado, idPago } = await this.g8.registrarPago(pago);
+      const { duplicado, idPago } = destino
+        ? await this.registrarEnConvenio(pago, destino)
+        : await this.g8.registrarPago(pago);
       if (!duplicado) {
-        // sc-87: G8 registra el pago en la factura, pero no en la cuota. Queda
-        // anotado para que la imputen en el CRM.
-        const destino = destinoDeOrden(pago.codigoTransaccion);
-        if (destino) {
-          await this.auditar('PAGO_CUOTA_POR_IMPUTAR', sesion.idCliente, {
-            ...pago,
-            ...destino,
-            idPago,
-          });
-        }
         // RNF-51.1: "inmediatamente". No se espera: el CU-69 no lanza, y lo
         // que pase queda en log_notificacion.
         void this.confirmacion.confirmar({
@@ -387,7 +391,8 @@ export class PagosService {
     } catch (error) {
       const status = error instanceof ErrorIntegracionG8 ? error.status : null;
       const rechazadoPorG8 =
-        status !== null && status >= 400 && status < 500 && status !== 409;
+        error instanceof CuotaInexistente ||
+        (status !== null && status >= 400 && status < 500 && status !== 409);
 
       if (rechazadoPorG8) {
         // G8 no lo registró (sobrepago, factura cerrada…). Se anula para no
@@ -398,20 +403,76 @@ export class PagosService {
         await this.auditar(
           anulado ? 'PAGO_ANULADO' : 'PAGO_SIN_REGISTRAR',
           sesion.idCliente,
-          { ...pago, token, status_g8: status, anulado },
+          {
+            ...anotado,
+            token,
+            status_g8: status,
+            anulado,
+            motivo: mensaje(error),
+          },
         );
         return anulado ? 'anulado' : 'pendiente';
       }
 
       // Sin respuesta, 5xx o 409: pudo quedar registrado, así que no se anula.
-      // Se reenvía con el mismo request_id, que G8 trata como idempotente.
+      // Se reenvía con el mismo request_id, que G8 trata como idempotente; el de
+      // un convenio se busca antes en la factura por su código de transacción.
       await this.auditar('PAGO_SIN_REGISTRAR', sesion.idCliente, {
-        ...pago,
+        ...anotado,
         token,
         status_g8: status,
         motivo: mensaje(error),
       });
       return 'pendiente';
+    }
+  }
+
+  /**
+   * sc-87: el pago de una cuota o de un convenio lo registra el CRM por su API
+   * interna, con sus imputaciones, en una sola transacción (P1 de registro y de
+   * concurrencia). Esa API no reconoce un pago repetido: antes de mandarlo se
+   * busca su código de transacción (la orden de compra) entre los pagos de la
+   * factura, y si responde 409, se vuelve a buscar.
+   */
+  private async registrarEnConvenio(
+    pago: PagoG8,
+    destino: DestinoPago,
+  ): Promise<RegistroPagoG8> {
+    const { idEmpresa, idFactura, codigoTransaccion } = pago;
+    const detalle = await this.g8.detalleFactura(idEmpresa, idFactura);
+    const previo = pagoConCodigo(detalle, codigoTransaccion);
+    if (previo) return { idPago: previo.idPago, duplicado: true };
+
+    const imputar = imputacionDe(detalle, destino);
+    if (!imputar) {
+      throw new CuotaInexistente(
+        null,
+        `La cuota ${destino.cuota} ya no está en el convenio ${destino.idConvenio}`,
+      );
+    }
+    const enviado: PagoConvenioG8 = {
+      idEmpresa,
+      idFactura,
+      imputar,
+      monto: pago.monto,
+      fechaPago: pago.fechaPago,
+      codigoAutorizacion: pago.codigoAutorizacion,
+      codigoTransaccion,
+      pasarela: pago.pasarela,
+    };
+    try {
+      const { idPago } = await this.crm.registrarPago(enviado);
+      return { idPago, duplicado: false };
+    } catch (error) {
+      if (!(error instanceof ErrorIntegracionG8 && error.status === 409)) {
+        throw error;
+      }
+      // Ya estaba (dos retornos a la vez), la cobranza cambió durante la
+      // operación o la cuota quedó en revisión. Si no aparece, queda pendiente.
+      const despues = await this.g8.detalleFactura(idEmpresa, idFactura);
+      const registrado = pagoConCodigo(despues, codigoTransaccion);
+      if (registrado) return { idPago: registrado.idPago, duplicado: true };
+      throw error;
     }
   }
 
@@ -633,6 +694,32 @@ function cobro(
     monto: cuota.saldo,
     destino: { idConvenio: convenio.idConvenio, cuota: cuota.numero },
   };
+}
+
+/**
+ * sc-87: la cuota de la orden de compra ya no está en su convenio. El pago no se
+ * puede aplicar a lo que eligió el cliente: se anula.
+ */
+class CuotaInexistente extends ErrorIntegracionG8 {}
+
+/** El pago de la factura con ese código de transacción, si ya está registrado. */
+function pagoConCodigo(detalle: DetalleFacturaG8, codigo: string) {
+  return detalle.pagos.find((p) => p.codigoTransaccion === codigo);
+}
+
+/**
+ * A qué se imputa en el CRM: la orden de compra lleva el número de la cuota, y el
+ * CRM pide su id. La factura completa va al convenio, que el CRM reparte.
+ */
+function imputacionDe(
+  detalle: DetalleFacturaG8,
+  { idConvenio, cuota }: DestinoPago,
+): PagoConvenioG8['imputar'] | null {
+  if (cuota === null) return { idConvenio };
+  const idCuota = detalle.convenios
+    .find((c) => c.idConvenio === idConvenio)
+    ?.cuotas.find((q) => q.numero === cuota)?.idCuota;
+  return idCuota === undefined ? null : { idCuota };
 }
 
 /** Cómo terminó una transacción, según el estado que da Webpay. */

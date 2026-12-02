@@ -5,6 +5,7 @@ import { EMPRESAS, esEmpresaConocida } from '../constants/empresas.js';
 import {
   ESPERA_TRAS_LOGIN_RECHAZADO_MS,
   RUTA_LOGIN_G8,
+  RUTA_PAGOS_INTERNA_G8,
   rutaImputacionesG8,
 } from './g8-integracion.constantes.js';
 import { ErrorIntegracionG8, pedirAG8 } from './g8-integracion.service.js';
@@ -24,7 +25,7 @@ import { ErrorIntegracionG8, pedirAG8 } from './g8-integracion.service.js';
 export type CuotaImputadaG8 = {
   idCuota: number;
   numero: number;
-  /** ISO 8601, con la prórroga ya aplicada por el CRM. */
+  /** ISO 8601: el de la cuota (la prórroga es de la factura). */
   fechaVencimiento: string;
   monto: number;
   /** Lo imputado neto: aplicaciones menos reversas. */
@@ -40,7 +41,28 @@ export type ImputacionesConvenioG8 = {
   cuotas: CuotaImputadaG8[];
 };
 
+/**
+ * El pago que aprobó la pasarela, para una cuota o para el convenio completo (el
+ * CRM lo reparte entre sus cuotas). La orden de compra va como
+ * `codigoTransaccion`, que el CRM no deja repetir.
+ */
+export type PagoConvenioG8 = {
+  idEmpresa: number;
+  idFactura: number;
+  imputar: { idCuota: number } | { idConvenio: number };
+  monto: number;
+  /** La fecha y hora que confirmó la pasarela (ISO 8601). */
+  fechaPago: string;
+  codigoAutorizacion: string;
+  codigoTransaccion: string;
+  pasarela: string;
+};
+
 const respuestaLogin = z.object({ accessToken: z.string().min(1) });
+
+const respuestaPago = z.object({
+  payment: z.object({ idPago: z.number() }),
+});
 
 const respuestaImputaciones = z.object({
   estadoConvenio: z.string(),
@@ -99,6 +121,41 @@ export class G8InternoService {
         estado: q.estado,
       })),
     };
+  }
+
+  /**
+   * `POST /api/billing/payments`: el pago, sus imputaciones, los estados de las
+   * cuotas y la auditoría, en una sola transacción del CRM. Si la respuesta no
+   * se puede leer es un error aunque sea 2xx: no se sabe si quedó registrado.
+   */
+  async registrarPago(pago: PagoConvenioG8): Promise<{ idPago: number }> {
+    const { imputar } = pago;
+    // Campo por campo: el CRM rechaza cualquiera que no conozca.
+    const body = JSON.stringify({
+      idFactura: pago.idFactura,
+      ...('idCuota' in imputar
+        ? { idCuota: imputar.idCuota }
+        : { idConvenio: imputar.idConvenio }),
+      monto: pago.monto,
+      fechaPago: pago.fechaPago,
+      codigoAutorizacion: pago.codigoAutorizacion,
+      codigoTransaccion: pago.codigoTransaccion,
+      pasarela: pago.pasarela,
+    });
+    const res = await this.pedirConSesion(
+      pago.idEmpresa,
+      RUTA_PAGOS_INTERNA_G8,
+      { method: 'POST', body },
+    );
+    const json: unknown = await res.json().catch(() => null);
+    const leido = respuestaPago.safeParse(json);
+    if (!leido.success) {
+      throw new ErrorIntegracionG8(
+        res.status,
+        `El CRM respondió ${res.status} sin el pago registrado`,
+      );
+    }
+    return { idPago: leido.data.payment.idPago };
   }
 
   /**

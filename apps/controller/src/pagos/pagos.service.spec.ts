@@ -93,7 +93,7 @@ describe('PagosService', () => {
     verificarSesionPago: jest.Mock;
   };
   let g8: { registrarPago: jest.Mock; detalleFactura: jest.Mock };
-  let crm: { imputaciones: jest.Mock };
+  let crm: { imputaciones: jest.Mock; registrarPago: jest.Mock };
   let webpay: {
     crear: jest.Mock;
     confirmar: jest.Mock;
@@ -122,7 +122,7 @@ describe('PagosService', () => {
         .fn()
         .mockResolvedValue({ idPago: 9001, duplicado: false }),
     };
-    crm = { imputaciones: jest.fn() };
+    crm = { imputaciones: jest.fn(), registrarPago: jest.fn() };
     webpay = {
       crear: jest.fn().mockResolvedValue({
         url: 'https://webpay3gint.transbank.cl/webpayserver/initTransaction',
@@ -383,17 +383,179 @@ describe('PagosService', () => {
       });
     });
 
-    it('pago de cuota registrado: queda anotado para imputarlo en el CRM', async () => {
-      webpay.confirmar.mockResolvedValue({
-        ...APROBADA,
-        ordenCompra: 'F101-C5Q1-ab12cd34',
+    /**
+     * P1 de registro y de concurrencia: el CRM registra el pago con sus
+     * imputaciones y estados en una sola transacción (`POST /api/billing/payments`).
+     */
+    describe('registro en el CRM, en una sola operación', () => {
+      const ORDEN_CUOTA = 'F101-C5Q2-ab12cd34';
+      /** El detalle G2 de la factura 101: el convenio 5 con sus dos cuotas. */
+      const DETALLE = {
+        convenios: [
+          {
+            idConvenio: 5,
+            estado: 'APROBADO',
+            cuotas: [
+              { idCuota: 11, numero: 1 },
+              { idCuota: 12, numero: 2 },
+            ],
+          },
+        ],
+        pagos: [{ idPago: 9050, codigoTransaccion: null }],
+      };
+      const conElPago = (codigoTransaccion: string) => ({
+        ...DETALLE,
+        pagos: [...DETALLE.pagos, { idPago: 9100, codigoTransaccion }],
+      });
+      const rechazo = (status: number | null) =>
+        new ErrorIntegracionG8(status, `G8 respondió ${status}`);
+      /** Vuelve de Webpay con el pago aprobado de esa orden. */
+      const volver = (ordenCompra = ORDEN_CUOTA, monto = 7990) => {
+        webpay.confirmar.mockResolvedValue({ ...APROBADA, ordenCompra, monto });
+        return service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+      };
+
+      beforeEach(() => {
+        g8.detalleFactura.mockResolvedValue(DETALLE);
+        crm.registrarPago.mockResolvedValue({ idPago: 9002 });
       });
 
-      await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+      it('una cuota: el CRM la registra en esa cuota, sin pasar por G2, y sale la confirmación', async () => {
+        const url = await volver();
 
-      expect(
-        auditoria('PAGO_CUOTA_POR_IMPUTAR')?.data.valor_nuevo,
-      ).toMatchObject({ idPago: 9001, idConvenio: 5, cuota: 1 });
+        expect(g8.detalleFactura).toHaveBeenCalledWith(1, 101);
+        expect(crm.registrarPago).toHaveBeenCalledWith({
+          idEmpresa: 1,
+          idFactura: 101,
+          imputar: { idCuota: 12 },
+          monto: 7990,
+          fechaPago: '2026-10-29T16:41:21.063Z',
+          codigoAutorizacion: '1213',
+          codigoTransaccion: ORDEN_CUOTA,
+          pasarela: 'webpay',
+        });
+        expect(g8.registrarPago).not.toHaveBeenCalled();
+        expect(confirmacion.confirmar).toHaveBeenCalledWith(
+          expect.objectContaining({ idPago: 9002, monto: 7990 }),
+        );
+        expect(auditoria('PAGO_CUOTA_POR_IMPUTAR')).toBeUndefined();
+        expect(url).toBe(`${RESULTADO}?resultado=aprobado&token_ws=${TOKEN}`);
+      });
+
+      it('la factura completa: el CRM la reparte entre las cuotas del convenio', async () => {
+        await volver('F101-C5Q0-ab12cd34', 14990);
+
+        expect(crm.registrarPago).toHaveBeenCalledWith(
+          expect.objectContaining({ imputar: { idConvenio: 5 }, monto: 14990 }),
+        );
+      });
+
+      it('reintento o recarga: si ya está registrado no se manda de nuevo, no se cobra ni se confirma otra vez', async () => {
+        g8.detalleFactura.mockResolvedValue(conElPago(ORDEN_CUOTA));
+
+        const url = await volver();
+
+        expect(crm.registrarPago).not.toHaveBeenCalled();
+        expect(webpay.anular).not.toHaveBeenCalled();
+        expect(confirmacion.confirmar).not.toHaveBeenCalled();
+        expect(url).toContain('resultado=aprobado');
+      });
+
+      it('409 y el pago aparece en la factura (dos retornos a la vez): queda una vez, sin anular', async () => {
+        crm.registrarPago.mockRejectedValue(rechazo(409));
+        g8.detalleFactura
+          .mockResolvedValueOnce(DETALLE)
+          .mockResolvedValueOnce(conElPago(ORDEN_CUOTA));
+
+        const url = await volver();
+
+        expect(webpay.anular).not.toHaveBeenCalled();
+        expect(confirmacion.confirmar).not.toHaveBeenCalled();
+        expect(url).toContain('resultado=aprobado');
+      });
+
+      it.each([
+        ['supera el saldo de la cuota, porque otro pago la ganó (400)', 400],
+        ['el usuario del Portal no tiene permiso (403)', 403],
+      ])('el CRM lo rechaza, %s: se anula', async (_caso, status) => {
+        crm.registrarPago.mockRejectedValue(rechazo(status));
+
+        const url = await volver();
+
+        expect(webpay.anular).toHaveBeenCalledWith(TOKEN, 7990);
+        expect(auditoria('PAGO_ANULADO')?.data.valor_nuevo).toMatchObject({
+          codigoTransaccion: ORDEN_CUOTA,
+          idConvenio: 5,
+          cuota: 2,
+          status_g8: status,
+          anulado: true,
+        });
+        expect(confirmacion.confirmar).not.toHaveBeenCalled();
+        expect(url).toBe(`${RESULTADO}?resultado=anulado&token_ws=${TOKEN}`);
+      });
+
+      it('la cuota ya no está en el convenio: no se registra y se anula', async () => {
+        g8.detalleFactura.mockResolvedValue({ ...DETALLE, convenios: [] });
+
+        const url = await volver();
+
+        expect(crm.registrarPago).not.toHaveBeenCalled();
+        expect(webpay.anular).toHaveBeenCalledWith(TOKEN, 7990);
+        expect(url).toContain('resultado=anulado');
+      });
+
+      it.each([
+        [
+          'el CRM no responde',
+          () => crm.registrarPago.mockRejectedValue(rechazo(null)),
+        ],
+        [
+          'el CRM falla (5xx)',
+          () => crm.registrarPago.mockRejectedValue(rechazo(502)),
+        ],
+        [
+          'no se puede leer la factura',
+          () => g8.detalleFactura.mockRejectedValue(rechazo(null)),
+        ],
+        [
+          'responde 409 y el pago no aparece en la factura (otro retorno puede estar registrándolo)',
+          () => crm.registrarPago.mockRejectedValue(rechazo(409)),
+        ],
+        [
+          'responde 409 y después no se puede leer la factura',
+          () => {
+            crm.registrarPago.mockRejectedValue(rechazo(409));
+            g8.detalleFactura
+              .mockResolvedValueOnce(DETALLE)
+              .mockRejectedValueOnce(rechazo(null));
+          },
+        ],
+      ])(
+        '%s: pudo quedar registrado, así que no se anula y queda pendiente',
+        async (_caso, preparar) => {
+          preparar();
+
+          const url = await volver();
+
+          expect(webpay.anular).not.toHaveBeenCalled();
+          expect(
+            auditoria('PAGO_SIN_REGISTRAR')?.data.valor_nuevo,
+          ).toMatchObject({
+            codigoTransaccion: ORDEN_CUOTA,
+            idConvenio: 5,
+            cuota: 2,
+          });
+          expect(url).toContain('resultado=pendiente');
+        },
+      );
+
+      it('una factura sin convenio sigue por G2, sin entrar al CRM', async () => {
+        await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+        expect(g8.registrarPago).toHaveBeenCalled();
+        expect(g8.detalleFactura).not.toHaveBeenCalled();
+        expect(crm.registrarPago).not.toHaveBeenCalled();
+      });
     });
   });
 

@@ -48,31 +48,36 @@ const respuestaFacturas = z.object({
 });
 
 /**
- * sc-87: del detalle de una factura (`GET …/invoices/:id`) solo se leen los
- * convenios y los pagos. El resto (eventos, cargos, cambios) es interno de G8 y
- * se descarta. Los montos llegan como texto (Decimal).
+ * sc-87: del detalle de una factura (`GET …/invoices/:id`) se lee solo lo que se
+ * usa: qué convenios tiene (las cuotas, para saber el id de cada una) y el
+ * código de transacción de sus pagos, para no registrar dos veces el mismo. Si
+ * el detalle no se puede leer, las facturas con convenio no se cobran (P2): por
+ * eso no se exige nada más.
  */
 const detalleFactura = z.object({
   convenios: z.array(
     z.object({
       idConvenio: z.number(),
       estado: z.string(),
-      fechaAprobacion: z.string().nullish(),
-      fechaRegistro: z.string(),
-      cuotas: z.array(
-        z.object({
-          idCuota: z.number(),
-          numero: z.number(),
-          monto: z.coerce.number(),
-          fechaVencimiento: z.string(),
-          estado: z.string(),
-        }),
-      ),
+      cuotas: z.array(z.object({ idCuota: z.number(), numero: z.number() })),
     }),
   ),
-  pagos: z.array(z.object({ monto: z.coerce.number(), fechaPago: z.string() })),
+  pagos: z.array(
+    z.object({
+      idPago: z.number(),
+      codigoTransaccion: z.string().nullish(),
+    }),
+  ),
 });
-export type DetalleFacturaG8 = z.infer<typeof detalleFactura>;
+
+export type DetalleFacturaG8 = {
+  convenios: {
+    idConvenio: number;
+    estado: string;
+    cuotas: { idCuota: number; numero: number }[];
+  }[];
+  pagos: { idPago: number; codigoTransaccion: string | null }[];
+};
 
 /**
  * §4: el pago que la pasarela confirmó. G8 lo valida (factura, empresa, saldo,
@@ -235,7 +240,17 @@ export class G8IntegracionService {
         `G8 respondió ${res.status} sin el detalle de la factura`,
       );
     }
-    return leido.data;
+    return {
+      convenios: leido.data.convenios.map((c) => ({
+        idConvenio: c.idConvenio,
+        estado: c.estado,
+        cuotas: c.cuotas.map((q) => ({ idCuota: q.idCuota, numero: q.numero })),
+      })),
+      pagos: leido.data.pagos.map((p) => ({
+        idPago: p.idPago,
+        codigoTransaccion: p.codigoTransaccion ?? null,
+      })),
+    };
   }
 
   /**

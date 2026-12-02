@@ -29,6 +29,12 @@ export const rutaImputacionesG8 = (idConvenio: number) =>
   `/api/commercial/agreements/${idConvenio}/allocations`;
 
 /**
+ * sc-87: el pago de una cuota o de un convenio completo. El CRM lo registra con
+ * sus imputaciones, estados y auditoría en una transacción serializable.
+ */
+export const RUTA_PAGOS_INTERNA_G8 = '/api/billing/payments';
+
+/**
  * Tras un usuario rechazado, cuánto se espera antes de volver a probarlo: cada
  * intento queda como LOGIN_FALLIDO en la auditoría del CRM.
  */

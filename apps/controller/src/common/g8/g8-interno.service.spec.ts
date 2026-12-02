@@ -271,4 +271,93 @@ describe('G8InternoService', () => {
       status: 200,
     });
   });
+
+  describe('registrarPago', () => {
+    /** El pago que aprobó Webpay, a la cuota 12 de la factura 101. */
+    const PAGO = {
+      idEmpresa: 1,
+      idFactura: 101,
+      imputar: { idCuota: 12 },
+      monto: 7990,
+      fechaPago: '2026-10-29T16:41:21.063Z',
+      codigoAutorizacion: '1213',
+      codigoTransaccion: 'F101-C5Q2-ab12cd34',
+      pasarela: 'webpay',
+    };
+    /** `POST /api/billing/payments` del CRM (`e4e4239`), recortado. */
+    const REGISTRADO = {
+      payment: { idPago: 9002, idFactura: 101, monto: '7990' },
+      paidInFull: false,
+      saldoPendiente: 7000,
+      reactivatedServiceIds: [],
+      duplicate: false,
+    };
+    const pedidos = () =>
+      fetchMock.mock.calls.filter(([url]) =>
+        href(url).endsWith('/api/billing/payments'),
+      );
+
+    it('manda solo los campos que acepta el CRM, con el token de la empresa', async () => {
+      crm(() => respuesta(201, REGISTRADO));
+
+      await expect(service.registrarPago(PAGO)).resolves.toEqual({
+        idPago: 9002,
+      });
+
+      const [[url, init]] = pedidos();
+      expect(href(url)).toBe('https://g8.test/api/billing/payments');
+      expect(init?.method).toBe('POST');
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer token-1' });
+      // El CRM rechaza cualquier campo de más (forbidNonWhitelisted).
+      expect(cuerpo(init)).toEqual({
+        idFactura: 101,
+        idCuota: 12,
+        monto: 7990,
+        fechaPago: '2026-10-29T16:41:21.063Z',
+        codigoAutorizacion: '1213',
+        codigoTransaccion: 'F101-C5Q2-ab12cd34',
+        pasarela: 'webpay',
+      });
+    });
+
+    it('el convenio completo va con idConvenio, sin idCuota', async () => {
+      crm(() => respuesta(201, REGISTRADO));
+
+      await service.registrarPago({ ...PAGO, imputar: { idConvenio: 5 } });
+
+      const enviado = cuerpo(pedidos()[0][1]);
+      expect(enviado).toMatchObject({ idConvenio: 5 });
+      expect(enviado).not.toHaveProperty('idCuota');
+    });
+
+    it('Cable Mágico registra con su propio usuario', async () => {
+      crm(() => respuesta(201, REGISTRADO));
+
+      await service.registrarPago({ ...PAGO, idEmpresa: 2 });
+
+      expect(cuerpo(logins()[0][1])).toMatchObject({
+        email: 'portal.cable@g8.test',
+      });
+    });
+
+    it.each([400, 403, 409])(
+      'un rechazo del CRM (%i) se informa con su código y no se repite',
+      async (status) => {
+        crm(() => respuesta(status, { message: 'no' }));
+
+        await expect(service.registrarPago(PAGO)).rejects.toMatchObject({
+          status,
+        });
+        expect(pedidos()).toHaveLength(1);
+      },
+    );
+
+    it('una respuesta 2xx que no se puede leer es un error: no se sabe si quedó registrado', async () => {
+      crm(() => respuesta(201, { ok: 'quizás' }));
+
+      await expect(service.registrarPago(PAGO)).rejects.toMatchObject({
+        status: 201,
+      });
+    });
+  });
 });
