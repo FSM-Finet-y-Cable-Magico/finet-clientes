@@ -4,6 +4,7 @@ import { formatRut } from '../utils/rut.js';
 import { fechaHoraCliente, pesos } from '../../mail/formato.js';
 import { logoCorreoDe } from '../../mail/logo-correo.js';
 import { COLOR, marcaCorreoDe } from '../../mail/plantilla-correo.js';
+import { destinoDeOrden } from '../convenios/convenios.js';
 
 /**
  * CU-52 / RF-38: el comprobante de un pago en PDF, "con el detalle del monto,
@@ -61,6 +62,12 @@ export function contenidoComprobante(
   if (pago.periodo) filas.push(['Período pagado', pago.periodo]);
   filas.push(['Fecha del pago', fechaHoraCliente(pago.fecha)]);
   filas.push(['Medio de pago', pago.medio]);
+  const destino = destinoDeOrden(pago.ordenCompra);
+  if (destino) {
+    const que = destino.cuota ? `cuota ${destino.cuota}` : 'factura completa';
+    filas.push(['Factura', `N° ${destino.idFactura}`]);
+    filas.push(['Convenio', `N° ${destino.idConvenio}, ${que}`]);
+  }
   if (pago.ordenCompra) filas.push(['Orden de compra', pago.ordenCompra]);
   if (pago.codigoAutorizacion) {
     filas.push(['Código de autorización', pago.codigoAutorizacion]);
