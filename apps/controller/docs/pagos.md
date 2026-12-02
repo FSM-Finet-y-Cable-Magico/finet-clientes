@@ -47,17 +47,34 @@ autorización, orden y token). Nunca datos de la tarjeta.
 
 ## Cuotas de convenios (sc-87)
 
-Si la factura tiene un convenio aprobado con cuotas pendientes, el cliente elige **la cuota que
-toca** (en orden) o **la factura completa indicando el convenio**; nada viene preseleccionado.
+Si la factura tiene convenios aprobados con cuotas por pagar, el cliente elige **cualquier cuota con
+saldo** o **la factura completa con ese convenio**; con dos convenios, cada uno por separado. Nada
+viene preseleccionado.
 
-- `GET /resumen` agrega a la factura `convenio: { id_convenio, cuotas: [{ id_cuota, numero, vence,
-  saldo, pagable }] }`, o `requiere_revision: true` (no se cobra).
-- `POST /iniciar` acepta `id_convenio` e `id_cuota`; 409 si no coinciden con lo que hay en G8.
-- El destino va en la orden de compra (`F101-C5Q1-…`), sale en el resultado y en el comprobante.
-- Con un pago `pendiente`, "Reintentar el registro" vuelve al retorno: registra sin cobrar de nuevo.
-
-**G8 no marca la cuota como pagada.** El cálculo, los límites y lo que hay que pedirle están en
+Los saldos y el registro son los del CRM, por su API interna (la de sus pantallas), con un usuario
+del Portal por empresa (`src/common/g8/g8-interno.service.ts`). La integración G2 no acepta la cuota
+ni entrega su saldo, y el CRM no se cambia. Qué ruta se usa para qué:
 [`docs/pendientes-crm-sc-87.md`](../../../docs/pendientes-crm-sc-87.md).
+
+- `GET /resumen` agrega a la factura `convenios: [{ id_convenio, saldo, completa, revision, cuotas:
+  [{ id_cuota, numero, vence, saldo, parcial, pagable }] }]`. Si no se pudo consultar, trae
+  `convenio_no_disponible: true` y no se cobra hasta reintentar: no es lo mismo que no tener convenio.
+- No se cobra en línea: una cuota que el CRM deja en revisión o con centavos, un convenio que debe
+  más que la factura, ni la factura completa cuando debe más que su convenio.
+- `POST /iniciar` acepta `id_convenio` e `id_cuota`. Responde 409 si ya no coinciden con lo que hay y
+  503 si no se pudo consultar el convenio.
+- El destino va en la orden de compra (`F101-C5Q1-…`; `Q0` es la factura completa), y sale en el
+  resultado y en el comprobante.
+- **Registro:** al volver de Webpay, `POST /api/billing/payments` del CRM con `idCuota` o
+  `idConvenio`. El CRM registra el pago, sus imputaciones, el estado de las cuotas y la auditoría en
+  una transacción serializable. Antes se busca la orden entre los pagos de la factura: si ya está,
+  no se manda de nuevo.
+
+| Qué responde el CRM | Qué se hace |
+|---|---|
+| 4xx salvo 409 (otro pago ganó la cuota, convenio no vigente, sin permiso…), o la cuota ya no está | Se anula en Webpay (`PAGO_ANULADO`) |
+| 409, y la orden aparece entre los pagos de la factura | Ya estaba registrado: aprobado, sin confirmar de nuevo |
+| Sin respuesta, 5xx, o 409 sin la orden en la factura | Pendiente (`PAGO_SIN_REGISTRAR`). «Reintentar el registro» lo vuelve a intentar sin cobrar de nuevo |
 
 ## Endpoints
 
@@ -126,6 +143,7 @@ servidor, nunca en el repo.
 | `WEBPAY_URL_RETORNO` | La URL pública de `/api/pagos/webpay/retorno`. En producción, HTTPS |
 | `ENLACE_PAGO_SECRET` | Firma la sesión de cada pago (y el enlace del aviso de corte) |
 | `FRONTEND_URL` | Adonde se redirige al volver de Webpay |
+| `INTEGRACION_G8_FINET_USUARIO`, `INTEGRACION_G8_FINET_CLAVE`, `INTEGRACION_G8_CABLE_MAGICO_USUARIO`, `INTEGRACION_G8_CABLE_MAGICO_CLAVE` | sc-87: el usuario del Portal en el CRM de cada empresa (rol Comercial; lo crea el CRM). Sin él, las facturas con convenio no se cobran en línea |
 
 Si falta algo, el pago cae en la Excepción 1 y el log nombra la variable, nunca su valor.
 
