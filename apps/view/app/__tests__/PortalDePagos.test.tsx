@@ -25,7 +25,7 @@ function respuesta(body: unknown, ok = true, status = 200) {
   return { ok, status, json: () => Promise.resolve(body) };
 }
 
-function resumen(saldo: number | null, facturas = saldo === null ? null : FACTURAS) {
+function resumen(saldo: number | null, facturas: unknown[] | null = saldo === null ? null : FACTURAS) {
   return respuesta({
     encontrado: true,
     cliente: { nombre: 'Ana Pérez', rut: 'XX.XXX.678-5' },
@@ -167,19 +167,29 @@ describe('PortalDePagos', () => {
     submit.mockRestore();
   });
 
-  const CON_CONVENIO = {
-    ...FACTURAS[0],
-    convenio: {
-      id_convenio: 5,
-      cuotas: [
-        { id_cuota: 11, numero: 1, vence: '2026-11-05', saldo: 7000, pagable: true },
-        { id_cuota: 12, numero: 2, vence: '2026-12-05', saldo: 7990, pagable: false },
-      ],
-    },
-  };
+  /** sc-87: el convenio con los saldos reales de cada cuota, según el CRM. */
+  const cuota = (id_cuota: number, numero: number, saldo: number | null, extra = {}) => ({
+    id_cuota,
+    numero,
+    vence: `2026-1${numero}-05`,
+    saldo,
+    parcial: false,
+    pagable: saldo !== null,
+    ...extra,
+  });
+  const convenio = (extra = {}) => ({
+    id_convenio: 5,
+    saldo: 14990,
+    completa: true,
+    revision: false,
+    cuotas: [cuota(11, 1, 7000), cuota(12, 2, 7990)],
+    ...extra,
+  });
+  const CON_CONVENIO = { ...FACTURAS[0], convenios: [convenio()] };
 
   it.each([
-    ['una cuota', /cuota 1 · convenio n° 5/i, { id_convenio: 5, id_cuota: 11 }],
+    ['la primera cuota', /cuota 1 · convenio n° 5/i, { id_convenio: 5, id_cuota: 11 }],
+    ['la segunda cuota, sin pagar antes la primera', /cuota 2 · convenio n° 5/i, { id_convenio: 5, id_cuota: 12 }],
     ['la factura completa', /factura n° 101 completa · convenio n° 5/i, { id_convenio: 5 }],
   ])('con convenio, paga %s y no manda el monto', async (_caso, nombre, destino) => {
     const user = userEvent.setup();
@@ -189,7 +199,7 @@ describe('PortalDePagos', () => {
 
     render(<PortalDePagos identificador={{ rut: '123456785' }} />);
 
-    expect(await screen.findByRole('radio', { name: /cuota 2/i })).toBeDisabled();
+    expect(await screen.findByRole('radio', { name: /cuota 2/i })).toBeEnabled();
     for (const radio of screen.getAllByRole('radio')) expect(radio).not.toBeChecked();
     await elegir(user, nombre, /webpay/i);
 
@@ -203,15 +213,115 @@ describe('PortalDePagos', () => {
     });
   });
 
-  it('una factura con el convenio en revisión no se puede elegir', async () => {
+  it('una cuota con abono muestra lo que falta y lo dice', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce(
-      resumen(14990, [{ ...FACTURAS[0], requiere_revision: true } as never]),
+      resumen(14990, [
+        { ...FACTURAS[0], convenios: [convenio({ cuotas: [cuota(11, 1, 2500, { parcial: true })] })] },
+      ]),
     );
 
     render(<PortalDePagos identificador={{ rut: '123456785' }} />);
 
-    expect(await screen.findByRole('radio', { name: /factura n° 101/i })).toBeDisabled();
-    expect(screen.getByText(/necesita revisión/i)).toBeInTheDocument();
+    const radio = await screen.findByRole('radio', { name: /cuota 1/i });
+    expect(radio.closest('label')).toHaveTextContent(/ya tiene un abono/i);
+    expect(radio.closest('label')).toHaveTextContent(/2\.500/);
+  });
+
+  it('una cuota en revisión y una factura completa que no cuadra no se pueden elegir, y dicen por qué', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce(
+      resumen(14990, [
+        {
+          ...FACTURAS[0],
+          convenios: [
+            convenio({ completa: false, cuotas: [cuota(11, 1, null), cuota(12, 2, 7990)] }),
+          ],
+        },
+      ]),
+    );
+
+    render(<PortalDePagos identificador={{ rut: '123456785' }} />);
+
+    const enRevision = await screen.findByRole('radio', { name: /cuota 1/i });
+    expect(enRevision).toBeDisabled();
+    expect(enRevision.closest('label')).toHaveTextContent(/necesita revisión/i);
+    expect(screen.getByRole('radio', { name: /cuota 2/i })).toBeEnabled();
+    const completa = screen.getByRole('radio', { name: /factura n° 101 completa/i });
+    expect(completa).toBeDisabled();
+    expect(completa.closest('label')).toHaveTextContent(/escríbenos/i);
+  });
+
+  it('un convenio en revisión: ninguna de sus opciones se puede elegir', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce(
+      resumen(14990, [
+        {
+          ...FACTURAS[0],
+          convenios: [
+            convenio({
+              revision: true,
+              completa: false,
+              cuotas: [cuota(11, 1, 7000, { pagable: false })],
+            }),
+          ],
+        },
+      ]),
+    );
+
+    render(<PortalDePagos identificador={{ rut: '123456785' }} />);
+
+    await screen.findByRole('radio', { name: /cuota 1/i });
+    for (const radio of screen.getAllByRole('radio', { name: /convenio/i })) {
+      expect(radio).toBeDisabled();
+    }
+    expect(screen.getAllByText(/necesita revisión/i).length).toBeGreaterThan(0);
+  });
+
+  it('dos convenios: se elige uno explícitamente', async () => {
+    const user = userEvent.setup();
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(
+        resumen(14990, [
+          {
+            ...FACTURAS[0],
+            convenios: [
+              convenio({ completa: false, cuotas: [cuota(11, 1, 7000)] }),
+              convenio({ id_convenio: 6, completa: false, cuotas: [cuota(21, 1, 7990)] }),
+            ],
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(respuesta({ message: 'x' }, false, 503));
+
+    render(<PortalDePagos identificador={{ rut: '123456785' }} />);
+
+    await elegir(user, /cuota 1 · convenio n° 6/i, /webpay/i);
+    await waitFor(() => {
+      expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toMatchObject({
+        id_factura: 101,
+        id_convenio: 6,
+        id_cuota: 21,
+      });
+    });
+  });
+
+  it('P2: si no pudimos consultar el convenio, la factura no se elige y Reintentar vuelve a cargar', async () => {
+    const user = userEvent.setup();
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(
+        resumen(14990, [{ ...FACTURAS[0], convenio_no_disponible: true }, FACTURAS[1]]),
+      )
+      .mockResolvedValueOnce(resumen(14990, [CON_CONVENIO]));
+
+    render(<PortalDePagos identificador={{ rut: '123456785' }} />);
+
+    const factura = await screen.findByRole('radio', { name: /factura n° 101/i });
+    expect(factura).toBeDisabled();
+    expect(factura.closest('label')).toHaveTextContent(/no pudimos consultar/i);
+    expect(screen.getByRole('radio', { name: /factura n° 102/i })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /reintentar/i }));
+
+    expect(await screen.findByRole('radio', { name: /cuota 1/i })).toBeEnabled();
+    expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('sin el saldo de G8 no hay deuda identificada: no ofrece pagar', async () => {

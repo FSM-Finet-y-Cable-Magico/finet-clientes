@@ -27,24 +27,37 @@ type Medio = {
   disponible: boolean;
 };
 
+/** Una cuota de un convenio, con lo que falta según el CRM (sc-87). */
+type CuotaConvenio = {
+  id_cuota: number;
+  numero: number;
+  vence: string;
+  /** Lo que falta. `null` si el CRM la deja en revisión. */
+  saldo: number | null;
+  /** Ya tiene un abono. */
+  parcial: boolean;
+  pagable: boolean;
+};
+
+type Convenio = {
+  id_convenio: number;
+  saldo: number;
+  /** Se puede pagar la factura completa con este convenio. */
+  completa: boolean;
+  /** No cuadra con la factura: no se cobra nada de él. */
+  revision: boolean;
+  cuotas: CuotaConvenio[];
+};
+
 /** Una factura que G8 deja pagar, con su saldo y su vencimiento efectivo. */
 type FacturaPagable = {
   id_factura: number;
   saldo: number;
   vence: string | null;
-  /** El convenio de la factura, con sus cuotas pendientes en orden. */
-  convenio?: {
-    id_convenio: number;
-    cuotas: {
-      id_cuota: number;
-      numero: number;
-      vence: string;
-      saldo: number;
-      pagable: boolean;
-    }[];
-  };
-  /** Los datos del convenio no cuadran: no se cobra en línea. */
-  requiere_revision?: true;
+  /** Sus convenios con cuotas por pagar: se elige uno, aunque sea el único. */
+  convenios?: Convenio[];
+  /** No se pudo consultar su convenio: no se cobra hasta reintentar. */
+  convenio_no_disponible?: true;
 };
 
 /** Algo que se puede elegir: una factura completa o una cuota. */
@@ -52,10 +65,14 @@ type Opcion = {
   clave: string;
   titulo: string;
   detalle: string | null;
-  monto: number;
+  /** `null` si no se sabe cuánto falta (una cuota en revisión). */
+  monto: number | null;
   disponible: boolean;
   envio: { id_factura: number; id_convenio?: number; id_cuota?: number };
 };
+
+const CONVENIO_EN_REVISION =
+  "Este convenio necesita revisión: escríbenos antes de pagar.";
 
 function opcionesDe(f: FacturaPagable): Opcion[] {
   const vence = f.vence ? `Vence el ${fechaCalendario(f.vence, "larga")}` : null;
@@ -64,33 +81,62 @@ function opcionesDe(f: FacturaPagable): Opcion[] {
     titulo: `Factura N° ${f.id_factura}`,
     detalle: vence,
     monto: f.saldo,
-    disponible: !f.requiere_revision,
+    disponible: true,
     envio: { id_factura: f.id_factura },
   };
-  if (f.requiere_revision) {
+  // No saber si tiene convenio no es lo mismo que no tenerlo: no se cobra.
+  if (f.convenio_no_disponible) {
     return [
-      { ...completa, detalle: "Su convenio necesita revisión: escríbenos antes de pagar." },
+      {
+        ...completa,
+        detalle:
+          "No pudimos consultar su convenio. Intenta de nuevo en unos minutos.",
+        disponible: false,
+      },
     ];
   }
-  if (!f.convenio) return [completa];
-  const { id_convenio, cuotas } = f.convenio;
-  return [
-    ...cuotas.map((c) => ({
-      clave: `${f.id_factura}-${c.id_cuota}`,
-      titulo: `Cuota ${c.numero} · Convenio N° ${id_convenio} · Factura N° ${f.id_factura}`,
-      detalle: `Vence el ${fechaCalendario(c.vence, "larga")}${
-        c.pagable ? "" : " · Disponible después de la cuota anterior"
-      }`,
-      monto: c.saldo,
-      disponible: c.pagable,
-      envio: { id_factura: f.id_factura, id_convenio, id_cuota: c.id_cuota },
-    })),
+  if (!f.convenios?.length) return [completa];
+  return f.convenios.flatMap((c) => [
+    ...c.cuotas.map((q) => opcionCuota(f.id_factura, c, q)),
     {
       ...completa,
-      titulo: `Factura N° ${f.id_factura} completa · Convenio N° ${id_convenio}`,
-      envio: { id_factura: f.id_factura, id_convenio },
+      clave: `${f.id_factura}-${c.id_convenio}`,
+      titulo: `Factura N° ${f.id_factura} completa · Convenio N° ${c.id_convenio}`,
+      detalle: c.revision
+        ? CONVENIO_EN_REVISION
+        : c.completa
+          ? vence
+          : "Para pagar la factura completa, escríbenos.",
+      disponible: !c.revision && c.completa,
+      envio: { id_factura: f.id_factura, id_convenio: c.id_convenio },
     },
-  ];
+  ]);
+}
+
+/** Cualquier cuota con saldo se puede pagar, no solo la primera. */
+function opcionCuota(
+  idFactura: number,
+  c: Convenio,
+  q: CuotaConvenio,
+): Opcion {
+  const disponible = !c.revision && q.pagable && q.saldo !== null;
+  const estado = c.revision
+    ? CONVENIO_EN_REVISION
+    : !disponible
+      ? "Necesita revisión: escríbenos antes de pagarla."
+      : q.parcial
+        ? "Ya tiene un abono: pagas lo que falta."
+        : null;
+  return {
+    clave: `${idFactura}-${c.id_convenio}-${q.id_cuota}`,
+    titulo: `Cuota ${q.numero} · Convenio N° ${c.id_convenio} · Factura N° ${idFactura}`,
+    detalle: [`Vence el ${fechaCalendario(q.vence, "larga")}`, estado]
+      .filter(Boolean)
+      .join(" · "),
+    monto: q.saldo,
+    disponible,
+    envio: { id_factura: idFactura, id_convenio: c.id_convenio, id_cuota: q.id_cuota },
+  };
 }
 
 type Resumen = {
@@ -174,7 +220,11 @@ export default function PortalDePagos({
             </button>
           </Aviso>
         ) : (
-          <Cuenta resumen={estado.resumen} identificador={identificador} />
+          <Cuenta
+            resumen={estado.resumen}
+            identificador={identificador}
+            onReintentar={() => void cargar()}
+          />
         )}
       </section>
       <p className="mt-4 flex items-center justify-center gap-1.5 text-xs text-muted">
@@ -232,9 +282,11 @@ function Encabezado({
 function Cuenta({
   resumen,
   identificador,
+  onReintentar,
 }: {
   resumen: Resumen;
   identificador: Identificador;
+  onReintentar: () => void;
 }) {
   const { whatsappUrl } = useMarca();
   if (!resumen.encontrado) {
@@ -285,6 +337,7 @@ function Cuenta({
       facturas={resumen.facturas}
       medios={resumen.medios}
       identificador={identificador}
+      onReintentar={onReintentar}
     />
   );
 }
@@ -293,10 +346,12 @@ function Pago({
   facturas,
   medios,
   identificador,
+  onReintentar,
 }: {
   facturas: FacturaPagable[];
   medios: Medio[];
   identificador: Identificador;
+  onReintentar: () => void;
 }) {
   const [clave, setClave] = useState<string | null>(null);
   const [medio, setMedio] = useState<MedioId | null>(null);
@@ -367,12 +422,24 @@ function Pago({
                       </span>
                     ) : null}
                   </span>
-                  <span className="text-base font-bold text-foreground">
-                    {formatPrecio(o.monto)}
-                  </span>
+                  {o.monto === null ? null : (
+                    <span className="text-base font-bold text-foreground">
+                      {formatPrecio(o.monto)}
+                    </span>
+                  )}
                 </label>
               ))}
             </div>
+            {facturas.some((f) => f.convenio_no_disponible) ? (
+              <button
+                type="button"
+                onClick={onReintentar}
+                className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium underline"
+              >
+                <RefreshCw size={14} aria-hidden />
+                Reintentar
+              </button>
+            ) : null}
           </fieldset>
         </li>
         <li className="p-6">
@@ -439,7 +506,7 @@ function Pago({
         <div>
           <p className="text-xs text-muted">Total a pagar</p>
           <p className="text-2xl font-extrabold text-foreground">
-            {elegida ? formatPrecio(elegida.monto) : "—"}
+            {elegida && elegida.monto !== null ? formatPrecio(elegida.monto) : "—"}
           </p>
         </div>
         <button

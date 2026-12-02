@@ -94,20 +94,35 @@ export interface FacturaPagableDto {
   saldo: number;
   /** El vencimiento con prórroga (`YYYY-MM-DD`), si G8 lo dio. */
   vence: string | null;
-  /** sc-87: el convenio abierto de la factura, con sus cuotas pendientes. */
-  convenio?: {
+  /**
+   * sc-87: los convenios aprobados con cuotas por pagar, con los saldos que da
+   * el CRM. Hay que elegir uno, aunque sea el único.
+   */
+  convenios?: {
     id_convenio: number;
+    /** Lo que falta del convenio. */
+    saldo: number;
+    /** Se puede pagar la factura completa con este convenio. */
+    completa: boolean;
+    /** No cuadra con la factura: no se cobra nada de él. */
+    revision: boolean;
     cuotas: {
       id_cuota: number;
       numero: number;
+      /** El de la cuota en el CRM (`YYYY-MM-DD`). */
       vence: string;
-      saldo: number;
-      /** Solo la que toca: las cuotas se pagan en orden. */
+      /** Lo que falta. `null` si el CRM la deja en revisión. */
+      saldo: number | null;
+      /** Ya tiene un abono. */
+      parcial: boolean;
       pagable: boolean;
     }[];
-  };
-  /** Los datos del convenio no cuadran: la factura no se cobra en línea. */
-  requiere_revision?: true;
+  }[];
+  /**
+   * No se pudo consultar si tiene convenio (P2): no se cobra hasta reintentar.
+   * No es lo mismo que no tenerlo.
+   */
+  convenio_no_disponible?: true;
 }
 
 /** Para ir a Webpay: su formulario y el token que se le manda por POST. */
