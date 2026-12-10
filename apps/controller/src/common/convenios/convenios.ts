@@ -34,9 +34,9 @@ export type ConvenioAbierto = {
   /** Lo que falta del convenio, según el CRM. */
   saldo: number;
   /**
-   * Se puede pagar la factura completa con este convenio. El CRM aplica el pago
-   * a sus cuotas y rechaza lo que sobre, así que el saldo de la factura tiene
-   * que ser el del convenio.
+   * Se puede pagar la factura completa con este convenio: el CRM liquida sus
+   * cuotas y aplica lo que sobre a la factura. Solo si es el único abierto: si
+   * no, la factura quedaría pagada con cuotas del otro pendientes.
    */
   completa: boolean;
   /** No cuadra con la factura: no se cobra nada de él. */
@@ -96,8 +96,9 @@ export function estadoConvenios(
         saldo,
         completa:
           !noCuadra &&
+          abiertos.length === 1 &&
           cuotas.every((q) => q.pagable) &&
-          centavos(saldo) === centavos(saldoExigible),
+          Number.isInteger(saldoExigible),
         revision: noCuadra,
       };
     }),
