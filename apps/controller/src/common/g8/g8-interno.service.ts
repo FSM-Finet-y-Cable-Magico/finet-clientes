@@ -8,7 +8,11 @@ import {
   RUTA_PAGOS_INTERNA_G8,
   rutaImputacionesG8,
 } from './g8-integracion.constantes.js';
-import { ErrorIntegracionG8, pedirAG8 } from './g8-integracion.service.js';
+import {
+  ErrorIntegracionG8,
+  pedirAG8,
+  type RegistroPagoG8,
+} from './g8-integracion.service.js';
 
 /**
  * sc-87: la API interna del CRM (G8), la de sus propias pantallas. La
@@ -62,6 +66,7 @@ const respuestaLogin = z.object({ accessToken: z.string().min(1) });
 
 const respuestaPago = z.object({
   payment: z.object({ idPago: z.number() }),
+  duplicate: z.boolean().nullish(),
 });
 
 const respuestaImputaciones = z.object({
@@ -125,10 +130,11 @@ export class G8InternoService {
 
   /**
    * `POST /api/billing/payments`: el pago, sus imputaciones, los estados de las
-   * cuotas y la auditoría, en una sola transacción del CRM. Si la respuesta no
+   * cuotas y la auditoría, en una sola transacción del CRM. Si ya tenía ese mismo
+   * pago, responde `duplicate`; si el código es de otro, 409. Si la respuesta no
    * se puede leer es un error aunque sea 2xx: no se sabe si quedó registrado.
    */
-  async registrarPago(pago: PagoConvenioG8): Promise<{ idPago: number }> {
+  async registrarPago(pago: PagoConvenioG8): Promise<RegistroPagoG8> {
     const { imputar } = pago;
     // Campo por campo: el CRM rechaza cualquiera que no conozca.
     const body = JSON.stringify({
@@ -155,7 +161,10 @@ export class G8InternoService {
         `El CRM respondió ${res.status} sin el pago registrado`,
       );
     }
-    return { idPago: leido.data.payment.idPago };
+    return {
+      idPago: leido.data.payment.idPago,
+      duplicado: leido.data.duplicate ?? false,
+    };
   }
 
   /**

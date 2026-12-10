@@ -302,6 +302,7 @@ describe('G8InternoService', () => {
 
       await expect(service.registrarPago(PAGO)).resolves.toEqual({
         idPago: 9002,
+        duplicado: false,
       });
 
       const [[url, init]] = pedidos();
@@ -317,6 +318,18 @@ describe('G8InternoService', () => {
         codigoAutorizacion: '1213',
         codigoTransaccion: 'F101-C5Q2-ab12cd34',
         pasarela: 'webpay',
+      });
+    });
+
+    it.each([
+      ['ya tenía ese pago', true, true],
+      ['no lo dice (una versión anterior)', undefined, false],
+    ])('el CRM %s: duplicado', async (_caso, duplicate, duplicado) => {
+      crm(() => respuesta(201, { ...REGISTRADO, duplicate }));
+
+      await expect(service.registrarPago(PAGO)).resolves.toEqual({
+        idPago: 9002,
+        duplicado,
       });
     });
 

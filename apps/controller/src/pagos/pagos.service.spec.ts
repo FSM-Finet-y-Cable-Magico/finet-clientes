@@ -300,21 +300,19 @@ describe('PagosService', () => {
       expect(webpay.crear).not.toHaveBeenCalled();
     });
 
-    it('la factura debe más que el convenio: la completa no se cobra (el CRM la rechazaría), la cuota sí', async () => {
+    it('la factura debe más que el convenio: la completa se cobra en un solo pago, y la cuota también', async () => {
       saldos.facturasDe.mockResolvedValue([
         { ...FACTURAS[0], saldoExigible: 20000 },
       ]);
 
-      await expect(pagar({ idConvenio: 5 })).rejects.toBeInstanceOf(
-        ConflictException,
-      );
+      await pagar({ idConvenio: 5 });
       await pagar({ idConvenio: 5, idCuota: 11 });
-      expect(webpay.crear).toHaveBeenCalledTimes(1);
-      expect(webpay.crear).toHaveBeenCalledWith(
-        expect.any(String),
-        's.firmada',
-        7000,
-      );
+      expect(webpay.crear.mock.calls).toEqual([
+        [expect.stringMatching(/^F101-C5Q0-/), 's.firmada', 20000],
+        [expect.stringMatching(/^F101-C5Q1-/), 's.firmada', 7000],
+      ]);
+      // Sigue haciendo falta elegir el convenio.
+      await expect(pagar({})).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('el convenio debe más que la factura (pagos sin imputar): no se cobra nada de él', async () => {
@@ -417,7 +415,10 @@ describe('PagosService', () => {
 
       beforeEach(() => {
         g8.detalleFactura.mockResolvedValue(DETALLE);
-        crm.registrarPago.mockResolvedValue({ idPago: 9002 });
+        crm.registrarPago.mockResolvedValue({
+          idPago: 9002,
+          duplicado: false,
+        });
       });
 
       it('una cuota: el CRM la registra en esa cuota, sin pasar por G2, y sale la confirmación', async () => {
@@ -450,33 +451,42 @@ describe('PagosService', () => {
         );
       });
 
-      it('reintento o recarga: si ya está registrado no se manda de nuevo, no se cobra ni se confirma otra vez', async () => {
+      it('reintento o recarga: se manda lo mismo, el CRM dice que ya lo tiene y no se confirma otra vez', async () => {
+        await volver();
+        // La segunda vez el commit falla, y los datos los da el estado.
+        webpay.estado.mockResolvedValue({
+          ...APROBADA,
+          ordenCompra: ORDEN_CUOTA,
+          monto: 7990,
+        });
+        webpay.confirmar.mockRejectedValue(new Error('ya confirmada'));
+        crm.registrarPago.mockResolvedValue({ idPago: 9002, duplicado: true });
+        g8.detalleFactura.mockResolvedValue(conElPago(ORDEN_CUOTA));
+
+        const url = await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+        const [primero, segundo] = crm.registrarPago.mock.calls;
+        expect(segundo).toEqual(primero);
+        expect(webpay.anular).not.toHaveBeenCalled();
+        expect(confirmacion.confirmar).toHaveBeenCalledTimes(1);
+        expect(url).toContain('resultado=aprobado');
+      });
+
+      it('409 con el mismo código en la factura (datos distintos): no se da por registrado ni se anula', async () => {
+        crm.registrarPago.mockRejectedValue(rechazo(409));
         g8.detalleFactura.mockResolvedValue(conElPago(ORDEN_CUOTA));
 
         const url = await volver();
 
-        expect(crm.registrarPago).not.toHaveBeenCalled();
         expect(webpay.anular).not.toHaveBeenCalled();
         expect(confirmacion.confirmar).not.toHaveBeenCalled();
-        expect(url).toContain('resultado=aprobado');
-      });
-
-      it('409 y el pago aparece en la factura (dos retornos a la vez): queda una vez, sin anular', async () => {
-        crm.registrarPago.mockRejectedValue(rechazo(409));
-        g8.detalleFactura
-          .mockResolvedValueOnce(DETALLE)
-          .mockResolvedValueOnce(conElPago(ORDEN_CUOTA));
-
-        const url = await volver();
-
-        expect(webpay.anular).not.toHaveBeenCalled();
-        expect(confirmacion.confirmar).not.toHaveBeenCalled();
-        expect(url).toContain('resultado=aprobado');
+        expect(url).toContain('resultado=pendiente');
       });
 
       it.each([
         ['supera el saldo de la cuota, porque otro pago la ganó (400)', 400],
-        ['el usuario del Portal no tiene permiso (403)', 403],
+        ['la factura no existe (404)', 404],
+        ['no es válido (422)', 422],
       ])('el CRM lo rechaza, %s: se anula', async (_caso, status) => {
         crm.registrarPago.mockRejectedValue(rechazo(status));
 
@@ -506,6 +516,30 @@ describe('PagosService', () => {
 
       it.each([
         [
+          'el CRM rechaza el usuario del Portal (401)',
+          () => crm.registrarPago.mockRejectedValue(rechazo(401)),
+        ],
+        [
+          'el usuario del Portal no tiene permiso (403)',
+          () => crm.registrarPago.mockRejectedValue(rechazo(403)),
+        ],
+        [
+          'el CRM lo rechaza (400), pero el cargo ya figura en la factura',
+          () => {
+            crm.registrarPago.mockRejectedValue(rechazo(400));
+            g8.detalleFactura.mockResolvedValue(conElPago(ORDEN_CUOTA));
+          },
+        ],
+        [
+          'el CRM lo rechaza (400) y no se puede comprobar en la factura',
+          () => {
+            crm.registrarPago.mockRejectedValue(rechazo(400));
+            g8.detalleFactura
+              .mockResolvedValueOnce(DETALLE)
+              .mockRejectedValueOnce(rechazo(null));
+          },
+        ],
+        [
           'el CRM no responde',
           () => crm.registrarPago.mockRejectedValue(rechazo(null)),
         ],
@@ -518,17 +552,8 @@ describe('PagosService', () => {
           () => g8.detalleFactura.mockRejectedValue(rechazo(null)),
         ],
         [
-          'responde 409 y el pago no aparece en la factura (otro retorno puede estar registrándolo)',
+          'responde 409 (otro retorno puede estar registrándolo)',
           () => crm.registrarPago.mockRejectedValue(rechazo(409)),
-        ],
-        [
-          'responde 409 y después no se puede leer la factura',
-          () => {
-            crm.registrarPago.mockRejectedValue(rechazo(409));
-            g8.detalleFactura
-              .mockResolvedValueOnce(DETALLE)
-              .mockRejectedValueOnce(rechazo(null));
-          },
         ],
       ])(
         '%s: pudo quedar registrado, así que no se anula y queda pendiente',
@@ -928,6 +953,60 @@ describe('PagosService', () => {
       expect(url).toBe(`${RESULTADO}?resultado=anulado&token_ws=${TOKEN}`);
     });
 
+    it.each([
+      [
+        'el cargo ya figura en la factura',
+        () =>
+          g8.detalleFactura.mockResolvedValue({
+            convenios: [],
+            pagos: [{ idPago: 9001, codigoTransaccion: APROBADA.ordenCompra }],
+          }),
+      ],
+      [
+        'no se puede comprobar',
+        () =>
+          g8.detalleFactura.mockRejectedValue(
+            new ErrorIntegracionG8(404, 'G8 respondió 404'),
+          ),
+      ],
+    ])(
+      'G8 lo rechaza (422), pero %s: no se anula y queda pendiente',
+      async (_caso, preparar) => {
+        preparar();
+        g8.registrarPago.mockRejectedValue(
+          new ErrorIntegracionG8(422, 'G8 respondió 422'),
+        );
+
+        const url = await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+        expect(webpay.anular).not.toHaveBeenCalled();
+        expect(auditoria('PAGO_SIN_REGISTRAR')?.data.valor_nuevo).toMatchObject(
+          {
+            status_g8: 422,
+            motivo: expect.stringContaining('figura en la factura'),
+          },
+        );
+        expect(url).toContain('resultado=pendiente');
+      },
+    );
+
+    it.each([
+      ['la fecha', { fecha: null }],
+      ['el código de autorización', { codigoAutorizacion: null }],
+    ])(
+      'Webpay aprueba sin %s: no se inventa, no se registra y queda pendiente',
+      async (_caso, cambio) => {
+        webpay.confirmar.mockResolvedValue({ ...APROBADA, ...cambio });
+
+        const url = await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+        expect(g8.registrarPago).not.toHaveBeenCalled();
+        expect(webpay.anular).not.toHaveBeenCalled();
+        expect(auditoria('PAGO_SIN_REGISTRAR')).toBeDefined();
+        expect(url).toContain('resultado=pendiente');
+      },
+    );
+
     it('G8 lo rechaza y Webpay no deja anular: queda para revisar', async () => {
       g8.registrarPago.mockRejectedValue(
         new ErrorIntegracionG8(422, 'G8 respondió 422'),
@@ -944,6 +1023,8 @@ describe('PagosService', () => {
       ['no responde', null],
       ['falla (5xx)', 502],
       ['responde conflicto (409)', 409],
+      ['rechaza nuestra clave (401)', 401],
+      ['no nos da permiso (403)', 403],
     ])(
       'G8 %s: pudo quedar registrado, así que no se anula',
       async (_caso, status) => {
