@@ -123,24 +123,10 @@ describe('estadoConvenios', () => {
     ]);
   });
 
-  it('la factura debe más que el convenio ($10.000 y $7.000): se puede pagar completa', () => {
+  it('la factura debe más que el convenio: la factura completa no (el CRM lo rechaza), las cuotas sí', () => {
     const c = convenio([cuota(1, 3500), cuota(2, 3500)]);
     expect(ofrecido([c], 10000)).toEqual([
-      { id: 5, completa: true, revision: false, cuotas: [3500, 3500] },
-    ]);
-  });
-
-  it('lo que sobra tiene centavos: la factura completa no, porque Webpay cobra pesos enteros', () => {
-    const c = convenio([cuota(1, 3500), cuota(2, 3500)]);
-    expect(ofrecido([c], 10000.5)).toEqual([
       { id: 5, completa: false, revision: false, cuotas: [3500, 3500] },
-    ]);
-  });
-
-  it('con una cuota en revisión, la factura completa no se paga aunque deba más', () => {
-    const c = convenio([cuota(1, null, 'REQUIERE_REVISION'), cuota(2, 3500)]);
-    expect(ofrecido([c], 10000)).toEqual([
-      { id: 5, completa: false, revision: false, cuotas: ['revision', 3500] },
     ]);
   });
 
@@ -159,12 +145,10 @@ describe('estadoConvenios', () => {
   it('dos convenios: se ofrece cada uno, y ninguno paga la factura completa', () => {
     const a = convenio([cuota(1, 3500)], 5);
     const b = convenio([cuota(1, 2000, 'PENDIENTE', 2000)], 6);
-    for (const saldoFactura of [5500, 10000]) {
-      expect(ofrecido([a, b], saldoFactura)).toEqual([
-        { id: 5, completa: false, revision: false, cuotas: [3500] },
-        { id: 6, completa: false, revision: false, cuotas: [2000] },
-      ]);
-    }
+    expect(ofrecido([a, b], 5500)).toEqual([
+      { id: 5, completa: false, revision: false, cuotas: [3500] },
+      { id: 6, completa: false, revision: false, cuotas: [2000] },
+    ]);
   });
 
   it('un convenio ya pagado o que el CRM no tiene aprobado no cambia el pago', () => {

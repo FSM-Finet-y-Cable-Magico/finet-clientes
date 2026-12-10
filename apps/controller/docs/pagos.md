@@ -39,8 +39,8 @@ duplica el pago.
 
 | Qué responde G8 | Qué se hace | En `log_auditoria` | El cliente ve |
 |---|---|---|---|
-| 400, 404 o 422 (sobrepago, factura cerrada…), y el cargo no figura en la factura | Se anula en Webpay (decisión del 29-10) | `PAGO_ANULADO` | "No pudimos aplicar tu pago" |
-| Cualquier otra cosa: sin respuesta, 5xx, 409, un problema con nuestra clave (401, 403), o un rechazo con el cargo ya en la factura o sin poder comprobarlo | No se anula: pudo quedar registrado. Se reenvía a mano con el mismo `request_id` | `PAGO_SIN_REGISTRAR` | "Tu pago fue aprobado", pendiente |
+| 4xx (sobrepago, factura cerrada…), salvo 409 | Se anula en Webpay (decisión del 29-10) | `PAGO_ANULADO` | "No pudimos aplicar tu pago" |
+| Sin respuesta, 5xx o 409 | No se anula: pudo quedar registrado. Se reenvía a mano con el mismo `request_id` | `PAGO_SIN_REGISTRAR` | "Tu pago fue aprobado", pendiente |
 
 Las dos filas guardan lo necesario para reenviarlo o revisarlo (factura, monto, fecha, código de
 autorización, orden y token). Nunca datos de la tarjeta.
@@ -60,24 +60,21 @@ ni entrega su saldo, y el CRM no se cambia. Qué ruta se usa para qué:
   [{ id_cuota, numero, vence, saldo, parcial, pagable }] }]`. Si no se pudo consultar, trae
   `convenio_no_disponible: true` y no se cobra hasta reintentar: no es lo mismo que no tener convenio.
 - No se cobra en línea: una cuota que el CRM deja en revisión o con centavos, un convenio que debe
-  más que la factura, ni la factura completa si tiene centavos, una cuota en revisión o dos
-  convenios abiertos.
-- La factura completa puede deber más que su convenio: con $10.000 y un convenio de $7.000 se hace
-  un solo pago de $10.000. El CRM liquida las cuotas y aplica los $3.000 a la factura.
+  más que la factura, ni la factura completa cuando debe más que su convenio.
 - `POST /iniciar` acepta `id_convenio` e `id_cuota`. Responde 409 si ya no coinciden con lo que hay y
   503 si no se pudo consultar el convenio.
 - El destino va en la orden de compra (`F101-C5Q1-…`; `Q0` es la factura completa), y sale en el
   resultado y en el comprobante.
 - **Registro:** al volver de Webpay, `POST /api/billing/payments` del CRM con `idCuota` o
   `idConvenio`. El CRM registra el pago, sus imputaciones, el estado de las cuotas y la auditoría en
-  una transacción serializable. Un reintento manda los mismos datos y el CRM los compara (factura,
-  monto, fecha, autorización y destino): el Portal no da por registrado un pago solo por su código.
+  una transacción serializable. Antes se busca la orden entre los pagos de la factura: si ya está,
+  no se manda de nuevo.
 
 | Qué responde el CRM | Qué se hace |
 |---|---|
-| 400, 404 o 422 (otro pago ganó la cuota, convenio no vigente…), o la cuota ya no está; y el cargo no figura en la factura | Se anula en Webpay (`PAGO_ANULADO`) |
-| `duplicate: true` | Ya estaba registrado: aprobado, sin confirmar de nuevo |
-| Cualquier otra cosa (sin respuesta, 5xx, 409, 401, 403, un rechazo sin poder comprobar) | Pendiente (`PAGO_SIN_REGISTRAR`). «Reintentar el registro» lo vuelve a intentar sin cobrar de nuevo |
+| 4xx salvo 409 (otro pago ganó la cuota, convenio no vigente, sin permiso…), o la cuota ya no está | Se anula en Webpay (`PAGO_ANULADO`) |
+| 409, y la orden aparece entre los pagos de la factura | Ya estaba registrado: aprobado, sin confirmar de nuevo |
+| Sin respuesta, 5xx, o 409 sin la orden en la factura | Pendiente (`PAGO_SIN_REGISTRAR`). «Reintentar el registro» lo vuelve a intentar sin cobrar de nuevo |
 
 ## Endpoints
 
