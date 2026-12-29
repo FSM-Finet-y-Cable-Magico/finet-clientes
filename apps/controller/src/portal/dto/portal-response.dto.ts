@@ -68,6 +68,22 @@ export interface PagoAnteriorDto {
   pasarela: string; // "Webpay"; otro valor va tal cual (el §11.15 no define el enum)
 }
 
+// ─── SC-278: La boleta o factura de un pago ──────────────────────────────────
+// La emite G8. Al navegador va solo lo que se muestra: ni la URL del proveedor
+// ni el motivo interno.
+//   GENERADO       hay folio
+//   EN_PROCESO     G8 todavía no la emite
+//   NO_DISPONIBLE  G8 no la va a emitir por ahora (datos o emisión no habilitada)
+//   EN_REVISION    no se sabe cómo terminó: se puede consultar más tarde
+export interface DocumentoTributarioDto {
+  id_pago: number;
+  estado: 'GENERADO' | 'EN_PROCESO' | 'NO_DISPONIBLE' | 'EN_REVISION';
+  tipo_documento: 'BOLETA' | 'FACTURA' | null;
+  folio: string | null;
+  fecha_emision: string | null; // YYYY-MM-DD
+  descarga_disponible: boolean;
+}
+
 // ─── CU-29 / CU-30: Tickets de soporte ───────────────────────────────────────
 export interface TicketsResponseDto {
   total: number;

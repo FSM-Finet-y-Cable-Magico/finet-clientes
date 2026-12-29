@@ -357,3 +357,42 @@ const panel = await cargarPanel();
 ---
 
 [Anterior: Perfil](./perfil.md) | [Volver al indice](./api-frontend.md)
+
+## Boleta o factura de un pago (SC-278)
+
+La emite G8. El portal la consulta por `id_pago` y no la guarda. Es aparte del comprobante (CU-52),
+que genera el portal y se descarga igual aunque esto falle.
+
+### `GET /portal/pagos/:id/documento-tributario`
+
+```json
+{
+  "id_pago": 9001,
+  "estado": "GENERADO",
+  "tipo_documento": "BOLETA",
+  "folio": "123456",
+  "fecha_emision": "2026-10-02",
+  "descarga_disponible": false
+}
+```
+
+| `estado` | Qué dijo G8 | Qué ve el cliente |
+|---|---|---|
+| `GENERADO` | `GENERADO` con folio y tipo | El folio y, con `descarga_disponible`, el botón para descargarla |
+| `EN_PROCESO` | `PENDIENTE` o `EN_PROCESO`, sin `motivo` | "En proceso" |
+| `NO_DISPONIBLE` | Los mismos con `motivo`, o 404 | "Documento no disponible", sin volver a consultar |
+| `EN_REVISION` | `FALLIDO`, `RESULTADO_INDETERMINADO` o algo desconocido | "Consulta más tarde" |
+
+- 404 si el pago no es del cliente, o si su contrato no es del cliente y de su empresa (la de la
+  sesión). En ese caso no se le pregunta nada a G8.
+- 503 si G8 no responde o su respuesta no se entiende.
+- La URL del proveedor y el `motivo` no salen del servidor.
+- **Mientras G8 no habilite la emisión real, responde `NO_DISPONIBLE`:** no entrega sus documentos de
+  prueba.
+
+### `GET /portal/pagos/:id/documento-tributario/pdf`
+
+Vuelve a validar todo y descarga el PDF en el servidor: solo de `https://www.facturacion.cl`
+(`/sistema/descargar.php` o `/plano/descargar.php`, las que acepta el CRM), sin credenciales ni
+redirecciones, de hasta 5 MiB y comprobando que sea un PDF. Va con `Cache-Control: no-store` y un tope
+de 20 por minuto. 404 si todavía no hay archivo · 503 si el proveedor falla.

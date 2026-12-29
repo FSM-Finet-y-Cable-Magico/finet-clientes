@@ -12,8 +12,8 @@ import { destinoDeOrden } from '../convenios/convenios.js';
  * 500 KB (RNF-38.1). Lleva la marca de la empresa del cliente: el mismo logo y
  * colores que sus correos.
  *
- * No es la boleta del SII: esa la iba a emitir G8 (`tax-document`), que no la
- * implementó. Por eso el pie lo dice.
+ * No es la boleta del SII: esa la emite G8 y se consulta aparte
+ * (`portal/documento-tributario.service.ts`). Por eso el pie lo dice.
  */
 
 export type DatosComprobante = {

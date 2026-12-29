@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Download, History, RefreshCw } from "lucide-react";
+import DocumentoTributario from "@/app/_components/portal/DocumentoTributario";
 import { API_URL } from "@/app/_lib/consts";
 import { api } from "@/app/utils/api";
 import { fechaInstante, formatPrecio } from "@/app/_lib/formato";
@@ -22,11 +23,11 @@ type PagosAnterioresData = {
 const ID_NOTA = "comprobantes-no-disponibles";
 
 /**
- * CU-52: los pagos anteriores del cliente y la descarga de su comprobante.
+ * CU-52: los pagos anteriores del cliente y la descarga de su comprobante, que
+ * genera el portal. Con `comprobante_disponible = false` el botón queda
+ * deshabilitado y la nota explica por qué.
  *
- * El PDF lo genera G8. Mientras su endpoint no esté desplegado
- * (`comprobante_disponible = false`), el botón queda deshabilitado y la nota
- * explica por qué: no se ofrece una descarga que va a fallar.
+ * SC-278: aparte del comprobante, la boleta o factura que emite G8.
  */
 export default function PagosAnteriores() {
   const [data, setData] = useState<PagosAnterioresData | null>(null);
@@ -70,7 +71,8 @@ export default function PagosAnteriores() {
             Pagos anteriores
           </h2>
           <p className="text-sm text-muted">
-            Descarga el comprobante del mes que necesites.
+            Descarga el comprobante del mes que necesites y consulta su boleta o
+            factura.
           </p>
         </div>
       </div>
@@ -125,10 +127,10 @@ export default function PagosAnteriores() {
           )}
 
           {/* Escritorio: tabla */}
-          <div className="hidden sm:block px-6 pb-6">
-            <table className="w-full text-sm">
+          <div className="hidden md:block px-6 pb-6">
+            <table className="w-full text-sm [&_td:not(:last-child)]:pr-4 [&_th:not(:last-child)]:pr-4">
               <caption className="sr-only">
-                Pagos anteriores y su comprobante
+                Pagos anteriores, su boleta o factura y su comprobante
               </caption>
               <thead>
                 <tr className="text-left text-xs text-muted border-b border-border">
@@ -136,6 +138,9 @@ export default function PagosAnteriores() {
                   <th scope="col" className="pb-2 font-medium">Período</th>
                   <th scope="col" className="pb-2 font-medium">Monto</th>
                   <th scope="col" className="pb-2 font-medium">Medio</th>
+                  <th scope="col" className="pb-2 font-medium">
+                    Boleta o factura
+                  </th>
                   <th scope="col" className="pb-2 font-medium text-right">
                     Comprobante
                   </th>
@@ -152,6 +157,12 @@ export default function PagosAnteriores() {
                       {formatPrecio(p.monto)}
                     </td>
                     <td className="py-3 text-muted">{p.pasarela}</td>
+                    <td className="py-3">
+                      <DocumentoTributario
+                        idPago={p.id_pago}
+                        fecha={fechaInstante(p.fecha_pago, "numerica")}
+                      />
+                    </td>
                     <td className="py-3 text-right">
                       <BotonComprobante
                         pago={p}
@@ -165,7 +176,7 @@ export default function PagosAnteriores() {
           </div>
 
           {/* Móvil: tarjetas apiladas */}
-          <ul className="sm:hidden divide-y divide-border border-t border-border">
+          <ul className="md:hidden divide-y divide-border border-t border-border">
             {data.pagos.map((p) => (
               <li key={p.id_pago} className="flex items-center gap-4 px-6 py-4">
                 <div className="min-w-0 flex-1">
@@ -178,6 +189,10 @@ export default function PagosAnteriores() {
                   <p className="mt-1 text-base font-bold text-foreground tabular-nums">
                     {formatPrecio(p.monto)}
                   </p>
+                  <DocumentoTributario
+                    idPago={p.id_pago}
+                    fecha={fechaInstante(p.fecha_pago, "numerica")}
+                  />
                 </div>
                 <BotonComprobante
                   pago={p}

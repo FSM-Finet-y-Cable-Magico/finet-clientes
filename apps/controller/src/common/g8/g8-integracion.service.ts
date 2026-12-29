@@ -6,6 +6,8 @@ import {
   RUTA_FACTURAS_G8,
   RUTA_PAGOS_G8,
   TIMEOUT_G8_MS,
+  rutaDocumentoTributarioG8,
+  rutaEventosPagoG8,
   rutaResultadoWifiG8,
 } from './g8-integracion.constantes.js';
 
@@ -106,6 +108,58 @@ const respuestaPago = z.object({
     id_pago: z.number(),
     duplicado: z.boolean().nullish(),
   }),
+});
+
+/**
+ * SC-278: la boleta o factura de un pago. `estado` es PENDIENTE, EN_PROCESO,
+ * GENERADO, FALLIDO o RESULTADO_INDETERMINADO, y `motivo` dice qué impide
+ * emitirla. Se leen como texto: un valor nuevo no puede botar la consulta.
+ */
+const respuestaDocumento = z.object({
+  success: z.literal(true),
+  data: z.object({
+    id_pago: z.number(),
+    estado: z.string(),
+    motivo: z.string().nullish(),
+    tipo_documento: z.enum(['BOLETA', 'FACTURA']).nullish(),
+    folio: z.string().nullish(),
+    fecha_emision: z.string().nullish(),
+    documento_url: z.string().nullish(),
+  }),
+});
+
+export type DocumentoTributarioG8 = {
+  estado: string;
+  motivo: string | null;
+  tipoDocumento: 'BOLETA' | 'FACTURA' | null;
+  folio: string | null;
+  fechaEmision: string | null;
+  /** La del proveedor: no sale del servidor. */
+  url: string | null;
+};
+
+/**
+ * SC-278: el aviso de un pago que Webpay confirmó, con los nombres del contrato
+ * de G8 (`docs/sc-278-conciliacion-webpay.md` del CRM). Los datos tienen que ser
+ * los mismos con que se registró el pago: G8 los compara.
+ */
+export type EventoPagoG8 = {
+  id_evento: string;
+  tipo: 'CONFIRMACION';
+  id_empresa: number;
+  id_pago: number;
+  id_factura: number;
+  codigo_transaccion: string;
+  codigo_autorizacion: string;
+  monto: number;
+  fecha_pago: string;
+  estado_webpay: 'AUTHORIZED';
+  codigo_respuesta: 0;
+};
+
+const respuestaEvento = z.object({
+  success: z.literal(true),
+  data: z.object({ id_evento: z.string(), id_pago: z.number() }),
 });
 
 /**
@@ -284,6 +338,65 @@ export class G8IntegracionService {
       idPago: leido.data.data.id_pago,
       duplicado: leido.data.data.duplicado ?? false,
     };
+  }
+
+  /**
+   * SC-278: `GET /api/integrations/g2/payments/{idPago}/tax-document`. Solo lee.
+   * Una respuesta ilegible o de otro pago es un error: no se muestra nada de ella.
+   */
+  async consultarDocumentoTributario(
+    idEmpresa: number,
+    idPago: number,
+  ): Promise<DocumentoTributarioG8> {
+    const { base, apiKey } = this.configuracion();
+    const url = new URL(rutaDocumentoTributarioG8(idPago), base);
+    url.searchParams.set('id_empresa', String(idEmpresa));
+
+    const res = await this.pedir(url, { method: 'GET' }, apiKey);
+    const json: unknown = await res.json().catch(() => null);
+    const leido = respuestaDocumento.safeParse(json);
+    if (!leido.success || leido.data.data.id_pago !== idPago) {
+      throw new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status} sin el documento tributario de ese pago`,
+      );
+    }
+    const d = leido.data.data;
+    return {
+      estado: d.estado,
+      motivo: d.motivo ?? null,
+      tipoDocumento: d.tipo_documento ?? null,
+      folio: d.folio ?? null,
+      fechaEmision: d.fecha_emision ?? null,
+      url: d.documento_url ?? null,
+    };
+  }
+
+  /**
+   * SC-278: `POST /api/integrations/g2/payments/{idPago}/events`. Repetirlo con
+   * los mismos datos no tiene efecto. Un 200 que no se puede leer no cuenta como
+   * recibido.
+   */
+  async informarEventoPago(evento: EventoPagoG8): Promise<void> {
+    const { base, apiKey } = this.configuracion();
+    const url = new URL(rutaEventosPagoG8(evento.id_pago), base);
+    const res = await this.pedir(
+      url,
+      { method: 'POST', body: JSON.stringify(evento) },
+      apiKey,
+    );
+    const json: unknown = await res.json().catch(() => null);
+    const leido = respuestaEvento.safeParse(json);
+    if (
+      !leido.success ||
+      leido.data.data.id_evento !== evento.id_evento ||
+      leido.data.data.id_pago !== evento.id_pago
+    ) {
+      throw new ErrorIntegracionG8(
+        res.status,
+        `G8 respondió ${res.status} sin confirmar el aviso`,
+      );
+    }
   }
 
   /** §12: `POST /api/integrations/g2/tickets/{idTicket}/wifi-result`. */

@@ -79,6 +79,32 @@ ni entrega su saldo, y el CRM no se cambia. Qué ruta se usa para qué:
 | `duplicate: true` | Ya estaba registrado: aprobado, sin confirmar de nuevo |
 | Cualquier otra cosa (sin respuesta, 5xx, 409, 401, 403, un rechazo sin poder comprobar) | Pendiente (`PAGO_SIN_REGISTRAR`). «Reintentar el registro» lo vuelve a intentar sin cobrar de nuevo |
 
+## Aviso del pago a G8 (SC-278)
+
+Con el pago registrado, el portal le avisa a G8 que Webpay lo confirmó
+(`POST /api/integrations/g2/payments/:id/events`), para que decida su boleta. Lo hace
+`src/pagos/aviso-pago.service.ts`, en las dos rutas de registro. El contrato es de G8:
+`docs/sc-278-conciliacion-webpay.md` de su repo.
+
+- El pago no depende del aviso: una falla no lo repite, no lo anula ni cambia lo que ve el cliente.
+- `id_evento` es `confirmacion-<id_pago>`: el mismo en cada reintento.
+- Queda en `log_auditoria` como `AVISO_PAGO_PENDIENTE` (con el aviso entero) antes de mandarlo, y como
+  `AVISO_PAGO_CERRADO` cuando G8 contesta. Los que no se cierran se reenvían cada 10 minutos, durante
+  30 días.
+
+| Qué responde G8 | Qué se hace |
+|---|---|
+| 200 | Se cierra: `RECIBIDO`. No significa que haya boleta |
+| 404 | Se cierra: `FUERA_DE_PILOTO`. La empresa no está en su piloto (`G8_WEBPAY_PILOT`), que no admite pagos anteriores a prenderlo |
+| 400, 409 o 422 | Se cierra: `REQUIERE_REVISION`, con un error en el log. Hay que verlo con G8 |
+| Sin respuesta, 5xx, 401 o 403 | Queda pendiente y se reenvía |
+
+**No hay avisos de reversas.** El portal solo anula pagos que G8 no registró, así que no hay nada que
+avisar. Falta definir quién anula un pago ya registrado y cómo se entera el portal.
+
+La boleta la consulta el cliente en sus pagos anteriores: ver
+[`portal.md`](portal.md#boleta-o-factura-de-un-pago-sc-278).
+
 ## Endpoints
 
 ### `GET /api/pagos/resumen?rut=… | ?t=…`

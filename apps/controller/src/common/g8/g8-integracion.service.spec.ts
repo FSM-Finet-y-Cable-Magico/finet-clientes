@@ -328,6 +328,100 @@ describe('G8IntegracionService', () => {
     });
   });
 
+  describe('consultarDocumentoTributario (SC-278)', () => {
+    /** El ejemplo del documento de coordinación del CRM. */
+    const DOCUMENTO = {
+      id_pago: 9001,
+      estado: 'GENERADO',
+      motivo: null,
+      tipo_documento: 'BOLETA',
+      folio: '123456',
+      fecha_emision: '2026-10-02',
+      email_estado: 'PENDIENTE',
+      documento_url: null,
+    };
+
+    it('pregunta por el pago dentro de su empresa', async () => {
+      fetchMock.mockResolvedValue(
+        respuesta(200, { success: true, data: DOCUMENTO }),
+      );
+
+      await expect(
+        service.consultarDocumentoTributario(1, 9001),
+      ).resolves.toEqual({
+        estado: 'GENERADO',
+        motivo: null,
+        tipoDocumento: 'BOLETA',
+        folio: '123456',
+        fechaEmision: '2026-10-02',
+        url: null,
+      });
+      expect((fetchMock.mock.calls[0][0] as URL).href).toBe(
+        'https://g8.test/api/integrations/g2/payments/9001/tax-document?id_empresa=1',
+      );
+    });
+
+    it.each([
+      ['de otro pago', { success: true, data: { ...DOCUMENTO, id_pago: 1 } }],
+      ['sin success', { data: DOCUMENTO }],
+      ['folio numérico', { success: true, data: { ...DOCUMENTO, folio: 1 } }],
+    ])('una respuesta %s es un error', async (_caso, cuerpo) => {
+      fetchMock.mockResolvedValue(respuesta(200, cuerpo));
+
+      await expect(
+        service.consultarDocumentoTributario(1, 9001),
+      ).rejects.toBeInstanceOf(ErrorIntegracionG8);
+    });
+  });
+
+  describe('informarEventoPago (SC-278)', () => {
+    /** El ejemplo de `docs/sc-278-conciliacion-webpay.md` del CRM. */
+    const EVENTO = {
+      id_evento: 'qa-confirmacion-9001',
+      tipo: 'CONFIRMACION' as const,
+      id_empresa: 1,
+      id_pago: 9001,
+      id_factura: 4,
+      codigo_transaccion: 'F4-qa001',
+      codigo_autorizacion: '123456',
+      monto: 19990,
+      fecha_pago: '2026-10-02T14:30:00Z',
+      estado_webpay: 'AUTHORIZED' as const,
+      codigo_respuesta: 0 as const,
+    };
+    const RECIBIDO = {
+      success: true,
+      data: {
+        id_evento: 'qa-confirmacion-9001',
+        id_pago: 9001,
+        duplicado: false,
+        decision: 'RECEIPT_CANDIDATE',
+        ambiente: 'simulate',
+      },
+    };
+
+    it('manda el aviso tal cual a la ruta del pago', async () => {
+      fetchMock.mockResolvedValue(respuesta(200, RECIBIDO));
+
+      await service.informarEventoPago(EVENTO);
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect((url as URL).href).toBe(
+        'https://g8.test/api/integrations/g2/payments/9001/events',
+      );
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(init?.body as string)).toEqual(EVENTO);
+    });
+
+    it('un 200 que no confirma ese aviso no cuenta como recibido', async () => {
+      fetchMock.mockResolvedValue(respuesta(200, { success: true }));
+
+      await expect(service.informarEventoPago(EVENTO)).rejects.toMatchObject({
+        status: 200,
+      });
+    });
+  });
+
   describe('registrarPago (§4)', () => {
     /** Los valores del request de referencia de G8 (02-10-2026, §4). */
     const PAGO = {

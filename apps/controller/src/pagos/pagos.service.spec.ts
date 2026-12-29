@@ -21,6 +21,7 @@ import {
 } from '../common/g8/g8-integracion.service.js';
 import { G8InternoService } from '../common/g8/g8-interno.service.js';
 import { ConfirmacionPagoService } from '../notificaciones/confirmacion-pago.service.js';
+import { AvisoPagoService } from './aviso-pago.service.js';
 import { WebpayService, type TransaccionWebpay } from './webpay.service.js';
 import {
   IdentificadorPagoDto,
@@ -101,6 +102,7 @@ describe('PagosService', () => {
     anular: jest.Mock;
   };
   let confirmacion: { confirmar: jest.Mock };
+  let avisos: { confirmar: jest.Mock };
 
   beforeEach(async () => {
     prisma = {
@@ -133,6 +135,7 @@ describe('PagosService', () => {
       anular: jest.fn().mockResolvedValue(true),
     };
     confirmacion = { confirmar: jest.fn().mockResolvedValue('enviado') };
+    avisos = { confirmar: jest.fn().mockResolvedValue(undefined) };
     const config = {
       getOrThrow: (clave: string) => {
         if (clave !== 'FRONTEND_URL') throw new Error(clave);
@@ -151,6 +154,7 @@ describe('PagosService', () => {
         { provide: G8InternoService, useValue: crm },
         { provide: WebpayService, useValue: webpay },
         { provide: ConfirmacionPagoService, useValue: confirmacion },
+        { provide: AvisoPagoService, useValue: avisos },
       ],
     }).compile();
     service = module.get(PagosService);
@@ -791,6 +795,11 @@ describe('PagosService', () => {
         codigoAutorizacion: '1213',
       });
       expect(url).toBe(`${RESULTADO}?resultado=aprobado&token_ws=${TOKEN}`);
+      // SC-278: el aviso lleva los mismos datos con que se registró.
+      expect(avisos.confirmar).toHaveBeenCalledWith(
+        g8.registrarPago.mock.calls[0][0],
+        9001,
+      );
     });
 
     it('un cliente de Cable Mágico vuelve a la pantalla de resultado de su sitio', async () => {
@@ -826,7 +835,18 @@ describe('PagosService', () => {
       const url = await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
 
       expect(confirmacion.confirmar).not.toHaveBeenCalled();
+      // SC-278: pero se recupera el aviso, por si había quedado a medias.
+      expect(avisos.confirmar).toHaveBeenCalledTimes(1);
       expect(url).toContain('resultado=aprobado');
+    });
+
+    it('un pago que G8 no registró no se avisa (SC-278)', async () => {
+      g8.registrarPago.mockRejectedValue(new ErrorIntegracionG8(null, 'corte'));
+
+      const url = await service.retorno({ token_ws: TOKEN }, ENCENDIDOS);
+
+      expect(url).toContain('resultado=pendiente');
+      expect(avisos.confirmar).not.toHaveBeenCalled();
     });
 
     it('al recargar, el commit falla pero el estado dice cómo terminó', async () => {

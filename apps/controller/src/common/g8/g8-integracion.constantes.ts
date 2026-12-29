@@ -13,6 +13,14 @@ export const RUTA_FACTURAS_G8 = '/api/integrations/g2/invoices';
 /** §4: el pago que confirmó la pasarela, para que G8 lo registre (CU-42). */
 export const RUTA_PAGOS_G8 = '/api/integrations/g2/payments';
 
+/** SC-278: la boleta o factura de un pago. Se pide por `id_pago`, nunca por factura. */
+export const rutaDocumentoTributarioG8 = (idPago: number) =>
+  `${RUTA_PAGOS_G8}/${idPago}/tax-document`;
+
+/** SC-278: el aviso de que Webpay confirmó un pago que G8 ya registró. */
+export const rutaEventosPagoG8 = (idPago: number) =>
+  `${RUTA_PAGOS_G8}/${idPago}/events`;
+
 /** §12: el resultado técnico del cambio de clave WiFi de un ticket. */
 export const rutaResultadoWifiG8 = (idTicket: number) =>
   `/api/integrations/g2/tickets/${idTicket}/wifi-result`;

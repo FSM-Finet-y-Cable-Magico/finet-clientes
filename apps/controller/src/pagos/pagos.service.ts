@@ -42,6 +42,7 @@ import {
   type MedioPago,
   type ResultadoPago,
 } from './pagos.constantes.js';
+import { AvisoPagoService } from './aviso-pago.service.js';
 import { WebpayService, type TransaccionWebpay } from './webpay.service.js';
 import {
   RetornoWebpayDto,
@@ -107,6 +108,7 @@ export class PagosService {
     private readonly crm: G8InternoService,
     private readonly webpay: WebpayService,
     private readonly confirmacion: ConfirmacionPagoService,
+    private readonly avisos: AvisoPagoService,
   ) {}
 
   /** La cuenta, su saldo y las facturas que G8 deja pagar. */
@@ -395,6 +397,9 @@ export class PagosService {
           codigoAutorizacion: pago.codigoAutorizacion,
         });
       }
+      // SC-278: también si ya estaba registrado, por si el aviso quedó a medias.
+      // No lanza y no se espera: el pago ya está hecho.
+      void this.avisos.confirmar(pago, idPago);
       return 'aprobado';
     } catch (error) {
       const status = error instanceof ErrorIntegracionG8 ? error.status : null;

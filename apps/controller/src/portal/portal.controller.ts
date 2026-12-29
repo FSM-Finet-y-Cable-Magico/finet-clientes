@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { PortalService } from './portal.service.js';
+import { DocumentoTributarioService } from './documento-tributario.service.js';
 import { EnlacePagoService } from '../common/enlaces/enlace-pago.service.js';
 import { ComprobantePagoService } from '../common/comprobantes/comprobante-pago.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
@@ -49,6 +50,7 @@ export class PortalController {
     private readonly portalService: PortalService,
     private readonly enlaces: EnlacePagoService,
     private readonly comprobantes: ComprobantePagoService,
+    private readonly documentos: DocumentoTributarioService,
   ) {}
 
   /**
@@ -202,6 +204,59 @@ export class PortalController {
       idPago,
     );
     // El nombre solo lleva el slug de la empresa y el id numérico del pago.
+    return new StreamableFile(archivo, {
+      type: 'application/pdf',
+      disposition: `attachment; filename="${nombreArchivo}"`,
+      length: archivo.length,
+    });
+  }
+
+  /**
+   * SC-278: La boleta o factura de un pago, según G8
+   *
+   * GET /portal/pagos/:id/documento-tributario
+   * Auth: Bearer <token>
+   *
+   * Errores:
+   *   401 - Sesión expirada por inactividad / Token JWT inválido
+   *   404 - El pago no existe o no es del cliente en su empresa
+   *   503 - G8 no respondió: se puede volver a consultar
+   */
+  @Get('pagos/:id/documento-tributario')
+  @Header('Cache-Control', 'no-store')
+  getDocumentoTributario(
+    @CurrentClient() cliente: cliente,
+    @Param('id', ParseIntPipe) idPago: number,
+  ) {
+    return this.documentos.consultar(cliente, idPago);
+  }
+
+  /**
+   * SC-278: El PDF de esa boleta o factura
+   *
+   * GET /portal/pagos/:id/documento-tributario/pdf
+   *
+   * Vuelve a validar todo: no depende de haber consultado antes.
+   *
+   * Errores: los de arriba, y además
+   *   404 - El documento todavía no tiene un archivo
+   *   429 - Más de 20 descargas por minuto
+   *   503 - El proveedor no respondió o no entregó un PDF
+   */
+  @Get('pagos/:id/documento-tributario/pdf')
+  @Throttle({
+    default: { limit: LIMITE_COMPROBANTES_POR_MINUTO, ttl: UN_MINUTO_MS },
+  })
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getDocumentoTributarioPdf(
+    @CurrentClient() cliente: cliente,
+    @Param('id', ParseIntPipe) idPago: number,
+  ): Promise<StreamableFile> {
+    const { archivo, nombreArchivo } = await this.documentos.descargar(
+      cliente,
+      idPago,
+    );
     return new StreamableFile(archivo, {
       type: 'application/pdf',
       disposition: `attachment; filename="${nombreArchivo}"`,

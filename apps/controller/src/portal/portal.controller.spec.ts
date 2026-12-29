@@ -5,6 +5,7 @@ import { PortalService } from './portal.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { EnlacePagoService } from '../common/enlaces/enlace-pago.service.js';
 import { ComprobantePagoService } from '../common/comprobantes/comprobante-pago.service.js';
+import { DocumentoTributarioService } from './documento-tributario.service.js';
 import { StreamableFile } from '@nestjs/common';
 
 const CLIENTE_MOCK = {
@@ -32,8 +33,16 @@ describe('PortalController', () => {
   let service: jest.Mocked<PortalService>;
   let enlaces: { crearEnlacePago: jest.Mock };
   let comprobantes: { delCliente: jest.Mock };
+  let documentos: { consultar: jest.Mock; descargar: jest.Mock };
 
   beforeEach(async () => {
+    documentos = {
+      consultar: jest.fn().mockResolvedValue({ id_pago: 5 }),
+      descargar: jest.fn().mockResolvedValue({
+        archivo: Buffer.from('%PDF-1.4 boleta'),
+        nombreArchivo: 'boleta-123456.pdf',
+      }),
+    };
     const mockService = {
       getPanelPrincipal: jest.fn().mockResolvedValue(PANEL_MOCK),
       getEstadoContratos: jest.fn().mockResolvedValue([]),
@@ -61,6 +70,7 @@ describe('PortalController', () => {
     const module = await Test.createTestingModule({
       controllers: [PortalController],
       providers: [
+        { provide: DocumentoTributarioService, useValue: documentos },
         { provide: PortalService, useValue: mockService },
         {
           provide: EnlacePagoService,
@@ -174,6 +184,25 @@ describe('PortalController', () => {
       type: 'application/pdf',
       disposition: 'attachment; filename="comprobante-cable-magico-5.pdf"',
       length: 15,
+    });
+  });
+
+  // SC-278: la empresa sale de la sesión, no del navegador.
+  it('GET /portal/pagos/:id/documento-tributario consulta con el cliente de la sesión', async () => {
+    await controller.getDocumentoTributario(CLIENTE_MOCK as any, 5);
+    expect(documentos.consultar).toHaveBeenCalledWith(CLIENTE_MOCK, 5);
+  });
+
+  it('GET /portal/pagos/:id/documento-tributario/pdf entrega el PDF como descarga', async () => {
+    const r = await controller.getDocumentoTributarioPdf(
+      CLIENTE_MOCK as any,
+      5,
+    );
+
+    expect(documentos.descargar).toHaveBeenCalledWith(CLIENTE_MOCK, 5);
+    expect(r.getHeaders()).toMatchObject({
+      type: 'application/pdf',
+      disposition: 'attachment; filename="boleta-123456.pdf"',
     });
   });
 });
